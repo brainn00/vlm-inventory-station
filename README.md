@@ -59,6 +59,7 @@ station/
   seed.py              fake demo data
   ui/                  tkinter screens (never write SQL)
 scripts/               launch, auto-restart, backup, scheduled tasks
+tools/python39-env/    Python 3.9 test environment (dev only; see its README)
 tests/                 unittest suite
 docs/                  guide, handoff, plan, screenshots
 ```

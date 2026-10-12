@@ -3,3 +3,6 @@
 *.md text eol=lf
 *.ini text eol=lf
 *.png binary
+
+# Third-party Python 3.9 environment: store byte-for-byte, never convert line endings.
+tools/python39-env/** -text
