@@ -10,7 +10,8 @@ Contents
 6. [Backups, exports, and logs](#6-backups-exports-and-logs)
 7. [Troubleshooting](#7-troubleshooting)
 8. [How the code works](#8-how-the-code-works)
-9. [Before go-live](#9-before-go-live)
+9. [Building the catalog](#9-building-the-catalog)
+10. [Before go-live](#10-before-go-live)
 
 ---
 
@@ -60,7 +61,7 @@ If you see **Badge not recognized**, ask an admin to enroll you.
 ![Home screen](screenshots/03-home.png)
 
 - **Check Out**: you are taking items.
-- **Check In**: you are returning items.
+- **Check In**: you are returning items, or putting something new into the VLM.
 - **Log out**: leave without doing anything.
 
 The list under the buttons shows tools you still have out.
@@ -88,8 +89,23 @@ recounts later.
 Press **Not in the list? Add "Other"**. Describe it in your own words and say
 how many. Pressing Enter on a search with no results opens this box too.
 
+**Which tray?** is optional. If you know it (the VLM screen shows the tray
+number), fill it in. It saves the admin a trip to find where the item went.
+
 An admin matches it to the catalog later. Your words become search words, so
 the next person who types them finds the item.
+
+### Putting a new item into the VLM
+
+Example: you put 6 water bottles in tray 4, and water bottles are not in the
+catalog yet.
+
+1. Tap **Check In**.
+2. Search `water bottles`. Nothing is found, so press Enter.
+3. Type `water bottles`, how many `6`, which tray `4`. Press **Add to cart**, then **Save**.
+
+That is all. At the weekly review, an admin turns the line into a catalog item
+(Water bottles, tray 4, 6 on hand). After that, everyone finds it by search.
 
 ### Check in
 
@@ -135,13 +151,21 @@ Admins see an **Admin** button on the home screen. The number on it is how many
 
 ![Review](screenshots/09-admin-review.png)
 
-Each row is something a person typed under "Other".
+Each row is something a person typed under "Other". The Tray column shows the
+tray they gave, if any.
+
+The bold line at the top counts Other lines this week and last week. In the
+first weeks it will be high. That is the catalog growing. When it stays at a
+few lines a week, the catalog covers what people use, and there is no need to
+catalog the rest of the shelves.
 
 1. Tap a row. Its words fill the search box, and matching catalog items show below.
 2. Pick the right item and press **Link to selected item**.
    - The line's quantity now counts against that item.
    - With **Add the typed words as search words** ticked, the person's words are added to the item. Next time, search finds it.
-3. No matching item? Press **New item from this line**. Fill in the form. The line links to the new item.
+3. No matching item? Press **New item from this line**. The name and tray (if the person gave one) are filled in. Set the type and press **Create and link**.
+   - There is no "On hand now" box here on purpose. The item starts with the quantity on the line (6 water bottles in, 6 on hand). A separate box would let the same 6 be counted twice.
+   - For consumables that matter, do one Items > Count later to confirm the real number.
 4. Not inventory at all (a typo, a personal item)? Press **Dismiss**. It stays in History but changes no count.
 
 ### Items tab
@@ -230,7 +254,7 @@ Relative paths are relative to the folder that holds `app.py`.
 
 ## 5. Install on the station PC
 
-These steps need IT. See [Before go-live](#9-before-go-live) for the
+These steps need IT. See [Before go-live](#10-before-go-live) for the
 approvals.
 
 ### 5.1 What IT installs
@@ -343,7 +367,7 @@ Database (station/db.py)     one SQLite file, schema, triggers
 
 Each layer talks only to the one below. Screens never write SQL.
 
-Why: the rules live in one place, so they are easy to test (111 tests run in
+Why: the rules live in one place, so they are easy to test (125 tests run in
 seconds with no window and no real database). A new front end, such as a web
 page for supervisors, could reuse the services without touching the rules.
 
@@ -352,6 +376,7 @@ page for supervisors, could reuse the services without touching the rules.
 `db.py` creates four tables: `users`, `items`, `transactions`, `trays`.
 
 - `transactions` is the full history. **Triggers** in the database refuse any DELETE, any INSERT that would overwrite an existing row, and any UPDATE except one: the review step taking a queued free-text line out of the queue (and linking it to an item). So even a bug in the app cannot rewrite history. Triggers are recreated on every start, so older databases get the current rules.
+- An Other line can carry a `tray_number`. Catalog lines leave it empty, since the item already knows its tray. Databases from older versions get the column added on start (`_migrate()` in `db.py`).
 - A badge number can never be saved as free text. If a badge is tapped into the wrong box, the station switches users instead (or refuses the line).
 - Badge numbers are `UNIQUE`, so two people can never share one.
 - Counts on `items` are a running total. History is the source of truth; Count fixes the total when reality and records differ.
@@ -425,7 +450,18 @@ instead.
 
 ---
 
-## 9. Before go-live
+## 9. Building the catalog
+
+Do not catalog every shelf before go-live. That is the barcode project again.
+
+1. Seed the 30 to 50 most-used items with their trays. Ask a few heavy users what they grab most, and check whether the old SharePoint Items list is usable. About 2 hours.
+2. Count the seeded consumables once.
+3. Go live. Expect many Other lines in weeks 1 and 2. That is how the rest of the catalog gets built, with the names people actually use.
+4. Review weekly (10 to 15 minutes). Give every new item a tray.
+5. Optional: when a tray is up anyway and you have a few minutes, add what is on it.
+6. Watch the "Other lines" number on the Review tab. When it stays low, you are done.
+
+## 10. Before go-live
 
 This prototype runs on fake data. Do not load real part data, real badge
 numbers, or put it on a floor PC until these are done:

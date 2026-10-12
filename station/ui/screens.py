@@ -14,6 +14,12 @@ def item_label(item):
     return item["name"]
 
 
+def other_label(line):
+    """Cart text for an Other line: 'Other: water bottles (tray 4)'."""
+    tray = f" (tray {line['tray']})" if line.get("tray") else ""
+    return f"Other: {line['free_text']}{tray}"
+
+
 def tray_label(item):
     return "" if item["tray_number"] is None else str(item["tray_number"])
 
@@ -90,7 +96,7 @@ class HomeScreen(Screen):
         grid.pack(fill="x")
         self.out_btn = ttk.Button(grid, text="Check Out\ntake items", style="BigPrimary.TButton",
                                   command=lambda: app.show(CartScreen, mode=CHECK_OUT))
-        self.in_btn = ttk.Button(grid, text="Check In\nreturn items", style="BigGood.TButton",
+        self.in_btn = ttk.Button(grid, text="Check In\nreturn or add items", style="BigGood.TButton",
                                  command=lambda: app.show(CartScreen, mode=CHECK_IN))
         self.out_btn.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
         self.in_btn.grid(row=0, column=1, sticky="nsew", padx=(0, 16))
@@ -143,7 +149,8 @@ class CartScreen(Screen):
         ttk.Label(top, text="Check Out" if checking_out else "Check In", style="Title.TLabel").pack(side="left")
         ttk.Button(top, text="Cancel", command=self.cancel).pack(side="right")
         ttk.Label(self, text=("Find each item you are taking and add it to your cart."
-                              if checking_out else "Tick what you are returning, or search for it."),
+                              if checking_out else
+                              "Tick what you are returning, or search for what you are putting in."),
                   style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
 
         main = ttk.Frame(self)
@@ -260,14 +267,16 @@ class CartScreen(Screen):
 
     def add_other(self, prefill=""):
         def submit(values):
-            text, qty = values["text"], values["qty"]
+            text, qty, tray = values["text"], values["qty"], values["tray"]
             if not text:
                 return "Describe the item, for example \"blue painter's tape\"."
             if self.svc.is_badge(text):
                 return "That looks like a badge number. Describe the item in words."
             if not qty or qty < 1:
                 return "How many must be 1 or more."
-            self.cart.append({"item": None, "free_text": text, "qty": qty})
+            if tray is not None and tray < 1:
+                return "Tray must be 1 or more, or leave it blank."
+            self.cart.append({"item": None, "free_text": text, "qty": qty, "tray": tray})
             self.search.clear()
             self.refresh_cart()
             return None
@@ -275,6 +284,8 @@ class CartScreen(Screen):
         form_dialog(self.app, "Item not in the list", [
             {"key": "text", "label": "What is it?", "value": prefill},
             {"key": "qty", "label": "How many?", "kind": "int", "value": 1},
+            {"key": "tray", "label": "Which tray?", "kind": "int",
+             "help": "Optional. The tray number on the VLM screen."},
         ], submit, submit_label="Add to cart",
             text="Describe it in your own words. An admin will match it to the catalog later.")
 
@@ -287,7 +298,7 @@ class CartScreen(Screen):
     def refresh_cart(self, select_id=None):
         self.cart_table.fill(
             self.cart,
-            lambda l: (l["item"]["name"] if l["item"] else f"Other: {l['free_text']}", l["qty"]),
+            lambda l: (l["item"]["name"] if l["item"] else other_label(l), l["qty"]),
             tags=lambda l: () if l["item"] else ("muted",),
         )
         for i, line in enumerate(self.cart):
@@ -356,7 +367,7 @@ class CartScreen(Screen):
         self.saving = True
         self.save_btn.configure(state="disabled")
         lines = [CartLine(qty=l["qty"], item_id=l["item"]["id"] if l["item"] else None,
-                          free_text=l["free_text"]) for l in self.cart]
+                          free_text=l["free_text"], tray_number=l.get("tray")) for l in self.cart]
         fn = self.svc.check_out if self.mode == CHECK_OUT else self.svc.check_in
         ok, receipt = self.app.call(fn, self.app.user["id"], lines)
         if ok:
@@ -383,7 +394,7 @@ class ConfirmScreen(Screen):
         lst = ttk.Frame(self, padding=(10, 16))
         lst.pack(fill="x")
         for line in cart:
-            name = line["item"]["name"] if line["item"] else f"Other: {line['free_text']}"
+            name = line["item"]["name"] if line["item"] else other_label(line)
             tray = f"   (tray {tray_label(line['item'])})" if line["item"] and tray_label(line["item"]) else ""
             ttk.Label(lst, text=f"{line['qty']} x {name}{tray}", style="Big.TLabel").pack(anchor="w", pady=2)
         if any(l["item"] is None for l in cart):

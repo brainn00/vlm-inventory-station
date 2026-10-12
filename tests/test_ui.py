@@ -309,6 +309,67 @@ class ReviewFindingsUITest(UITestCase):
         self.assertEqual(len(self.app.dialogs), 1)
 
 
+def form_entries(dialog):
+    """Text boxes in a form dialog, top to bottom."""
+    return [w for w in dialog.body.winfo_children() if w.winfo_class() == "TEntry"]
+
+
+class WaterBottleStoryTest(UITestCase):
+    """A user stocks a new item in tray 4; the admin adds it to the catalog."""
+
+    def test_user_adds_other_line_with_tray_then_admin_creates_item(self):
+        from station.ui.admin import AdminScreen
+        from station.ui.screens import CartScreen
+        self.login("1002")
+        self.app.show(CartScreen, mode="check_in")
+        cart = self.app.screen
+        cart.search.var.set("water bottles")
+        cart.add_top_result()                      # nothing found: Other popup
+        dialog = self.app.dialogs[0]
+        text, qty, tray = form_entries(dialog)
+        qty.delete(0, "end")
+        qty.insert(0, "6")
+        tray.insert(0, "4")
+        dialog.buttons[0].invoke()                 # Add to cart
+        self.assertEqual(cart.cart[0]["tray"], 4)
+        self.assertEqual(cart.cart_table.tree.item("0", "values")[0], "Other: water bottles (tray 4)")
+        cart.save()
+        self.pump()
+        self.assertEqual(self.screen_name(), "ConfirmScreen")
+
+        self.app.logout()
+        self.login("1001")
+        self.app.show(AdminScreen)
+        review = self.app.screen.tabs[0]
+        self.assertIn("1 of 1 this week", review.trend.cget("text"))
+        self.assertEqual(review.queue.tree.item("0", "values")[4], "4")
+        review.new_item()
+        dialog = self.app.dialogs[0]
+        labels = [w.cget("text") for w in dialog.body.winfo_children() if w.winfo_class() == "TLabel"]
+        self.assertNotIn("On hand now", labels)    # no double count
+        self.assertIn("starts with the 6 put in", dialog.winfo_children()[1].cget("text"))
+        dialog.buttons[0].invoke()                 # Create and link
+        self.assertEqual(self.app.dialogs, [])
+        item = self.conn.execute("SELECT * FROM items WHERE name = 'Water bottles'").fetchone()
+        self.assertEqual((item["current_qty"], item["tray_number"]), (6, 4))
+        self.assertEqual(self.svc.review_queue(), [])
+
+    def test_bad_tray_keeps_dialog_open(self):
+        from station.ui.screens import CartScreen
+        self.login("1002")
+        self.app.show(CartScreen, mode="check_in")
+        self.app.screen.add_other(prefill="water bottles")
+        dialog = self.app.dialogs[0]
+        form_entries(dialog)[2].insert(0, "0")
+        dialog.buttons[0].invoke()
+        self.assertIn("Tray must be 1 or more", dialog.error.cget("text"))
+        self.assertEqual(self.app.screen.cart, [])
+
+    def test_check_in_label(self):
+        self.login("1002")
+        self.assertEqual(self.app.screen.in_btn.cget("text"), "Check In\nreturn or add items")
+
+
 class ConfigGuardTest(unittest.TestCase):
     def test_minimums(self):
         import tempfile
