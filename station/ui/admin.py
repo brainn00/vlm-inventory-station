@@ -147,10 +147,12 @@ class ReviewTab(Tab):
         ttk.Label(self, text="Lines typed under \"Other\". Link each one to a catalog item. "
                              "Its quantity then counts, and its words become search words.",
                   style="Muted.TLabel", wraplength=1100).pack(anchor="w", pady=(0, 8))
+        row = ttk.Frame(self, padding=(0, 10, 0, 0))
+        row.pack(side="bottom", fill="x")
         self.queue = self.table(self, [
-            ("when", "When", 15, "w"), ("who", "Who", 14, "w"), ("action", "Action", 10, "w"),
+            ("when", "When", 17, "w"), ("who", "Who", 14, "w"), ("action", "Action", 10, "w"),
             ("qty", "Qty", 5, "center"), ("text", "What they typed", 30, "w"),
-        ], height=6)
+        ], height=4)
         self.queue.pack(fill="both", expand=True)
         self.queue.tree.bind("<<TreeviewSelect>>", lambda e: self._prefill())
 
@@ -160,10 +162,8 @@ class ReviewTab(Tab):
         self.search = SearchBox(pick, self.app, self._search)
         self.search.pack(fill="x", pady=(4, 6))
         self.items = self.table(pick, [("name", "Item", 30, "w"), ("tray", "Tray", 6, "center"),
-                                       ("kind", "Type", 11, "w")], height=5)
+                                       ("kind", "Type", 11, "w")], height=3)
         self.items.pack(fill="both", expand=True)
-        row = ttk.Frame(self, padding=(0, 10, 0, 0))
-        row.pack(fill="x")
         self.keywords = ttk.Checkbutton(row, text="Add the typed words as search words")
         self.keywords.state(["selected", "!alternate"])
         self.keywords.pack(side="left")
@@ -182,13 +182,11 @@ class ReviewTab(Tab):
     def _prefill(self):
         t = self.queue.selected()
         self.search.var.set(t["free_text"] if t else "")
-        if t and not self.items.rows:
-            # No catalog match for the full phrase. Show everything instead.
-            self.items.fill(self.svc.search("", limit=500),
-                            lambda i: (i["name"], tray_text(i), i["kind"]))
 
     def _search(self, text):
-        self.items.fill(self.svc.search(text, limit=200), lambda i: (i["name"], tray_text(i), i["kind"]))
+        # Match on any word, so "orange high temp tape" still suggests Kapton tape.
+        found = self.svc.catalog().search_any(text, limit=200) if text.strip() else self.svc.search("", 500)
+        self.items.fill(found, lambda i: (i["name"], tray_text(i), i["kind"]))
         self.items.select_first()
 
     def link(self, item_id=None):
@@ -235,12 +233,12 @@ class ItemsTab(Tab):
         self.search.pack(fill="x")
         self.list = self.table(self, [
             ("name", "Name", 28, "w"), ("kind", "Type", 11, "w"), ("tray", "Tray", 6, "center"),
-            ("cat", "Category", 16, "w"), ("qty", "On hand", 8, "center"), ("min", "Reorder below", 12, "center"),
-            ("active", "Active", 7, "center"),
-        ], height=12, on_activate=self.edit)
-        self.list.pack(fill="both", expand=True, pady=10)
+            ("cat", "Category", 18, "w"), ("qty", "On hand", 10, "center"),
+            ("min", "Reorder below", 15, "center"), ("active", "Active", 8, "center"),
+        ], height=6, on_activate=self.edit)
         row = ttk.Frame(self)
-        row.pack(fill="x")
+        row.pack(side="bottom", fill="x")
+        self.list.pack(fill="both", expand=True, pady=10)
         ttk.Button(row, text="New item...", style="Primary.TButton", command=lambda: open_item_form(self)).pack(side="left")
         ttk.Button(row, text="Edit...", command=self.edit).pack(side="left", padx=8)
         ttk.Button(row, text="Count...", command=self.count).pack(side="left")
@@ -327,8 +325,8 @@ class OutTab(Tab):
         ttk.Label(self, text="Returnable items checked out right now.", style="Muted.TLabel").pack(anchor="w")
         self.list = self.table(self, [
             ("who", "Who", 18, "w"), ("item", "Item", 28, "w"), ("tray", "Tray", 6, "center"),
-            ("qty", "Qty", 5, "center"), ("since", "Last activity", 16, "w"),
-        ], height=14)
+            ("qty", "Qty", 5, "center"), ("since", "Last activity", 17, "w"),
+        ], height=8)
         self.list.pack(fill="both", expand=True, pady=10)
         self.refresh()
 
@@ -347,15 +345,15 @@ class UsersTab(Tab):
         self.list = self.table(self, [
             ("name", "Name", 22, "w"), ("role", "Role", 10, "w"), ("email", "Email", 26, "w"),
             ("badge", "Badge", 10, "center"), ("active", "Active", 7, "center"),
-        ], height=12, on_activate=self.edit)
-        self.list.pack(fill="both", expand=True, pady=(0, 10))
+        ], height=6, on_activate=self.edit)
+        ttk.Label(self, text="Badge numbers are hidden. Only the last 2 digits show.",
+                  style="Muted.TLabel").pack(side="bottom", anchor="w", pady=(10, 0))
         row = ttk.Frame(self)
-        row.pack(fill="x")
+        row.pack(side="bottom", fill="x")
         ttk.Button(row, text="Enroll new user...", style="Primary.TButton", command=self.enroll).pack(side="left")
         ttk.Button(row, text="Edit...", command=self.edit).pack(side="left", padx=8)
         ttk.Button(row, text="Activate / Deactivate", command=self.toggle).pack(side="left")
-        ttk.Label(self, text="Badge numbers are hidden. Only the last 2 digits show.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(10, 0))
+        self.list.pack(fill="both", expand=True, pady=(0, 10))
         self.refresh()
 
     def refresh(self):
@@ -434,11 +432,11 @@ class LowStockTab(Tab):
         super().__init__(nb, screen)
         ttk.Label(self, text="Consumables below their reorder level.", style="Muted.TLabel").pack(anchor="w")
         self.list = self.table(self, [
-            ("name", "Item", 30, "w"), ("tray", "Tray", 6, "center"), ("qty", "On hand", 8, "center"),
-            ("min", "Reorder below", 12, "center"),
-        ], height=12)
+            ("name", "Item", 30, "w"), ("tray", "Tray", 6, "center"), ("qty", "On hand", 10, "center"),
+            ("min", "Reorder below", 15, "center"),
+        ], height=6)
+        ttk.Button(self, text="Email this list now", command=self.email).pack(side="bottom", anchor="w")
         self.list.pack(fill="both", expand=True, pady=10)
-        ttk.Button(self, text="Email this list now", command=self.email).pack(anchor="w")
         self.refresh()
 
     def refresh(self):
@@ -466,9 +464,9 @@ class HistoryTab(Tab):
         ttk.Label(self, text="Last 300 records, newest first. Records are never deleted.",
                   style="Muted.TLabel").pack(anchor="w")
         self.list = self.table(self, [
-            ("when", "When", 15, "w"), ("who", "Who", 14, "w"), ("action", "Action", 10, "w"),
+            ("when", "When", 17, "w"), ("who", "Who", 14, "w"), ("action", "Action", 10, "w"),
             ("qty", "Qty", 5, "center"), ("item", "Item", 28, "w"), ("note", "Note", 18, "w"),
-        ], height=14)
+        ], height=8)
         self.list.pack(fill="both", expand=True, pady=10)
 
     def refresh(self):

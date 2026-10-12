@@ -179,15 +179,15 @@ class CartScreen(Screen):
             ("name", "Item", 30, "w"),
             ("tray", "Tray", 6, "center"),
             ("kind", "Type", 11, "w"),
-            ("qty", "On hand", 8, "center"),
-        ], height=8, on_activate=self.add_selected_result)
-        self.results.pack(fill="both", expand=True, pady=(10, 8))
+            ("qty", "On hand", 10, "center"),
+        ], height=4, on_activate=self.add_selected_result)
         row = ttk.Frame(left)
-        row.pack(fill="x")
+        row.pack(side="bottom", fill="x")
         ttk.Button(row, text="Add selected", style="Primary.TButton",
                    command=self.add_selected_result).pack(side="left")
         ttk.Button(row, text="Not in the list? Add \"Other\"...",
                    command=self.add_other).pack(side="left", padx=10)
+        self.results.pack(fill="both", expand=True, pady=(10, 8))
 
         right = ttk.Frame(main)
         right.grid(row=0, column=1, sticky="nsew")
@@ -195,15 +195,15 @@ class CartScreen(Screen):
         self.cart_table = Table(right, app, [
             ("name", "Item", 26, "w"),
             ("qty", "Qty", 5, "center"),
-        ], height=8)
-        self.cart_table.pack(fill="both", expand=True, pady=(6, 8))
+        ], height=4)
+        self.save_btn = ttk.Button(right, style="BigGood.TButton", command=self.save)
+        self.save_btn.pack(side="bottom", fill="x", pady=(16, 0))
         qrow = ttk.Frame(right)
-        qrow.pack(fill="x")
+        qrow.pack(side="bottom", fill="x")
         ttk.Button(qrow, text="−  Less", command=lambda: self.change_qty(-1)).pack(side="left")
         ttk.Button(qrow, text="+  More", command=lambda: self.change_qty(1)).pack(side="left", padx=8)
         ttk.Button(qrow, text="Remove", command=self.remove_line).pack(side="right")
-        self.save_btn = ttk.Button(right, style="BigGood.TButton", command=self.save)
-        self.save_btn.pack(fill="x", pady=(16, 0))
+        self.cart_table.pack(fill="both", expand=True, pady=(6, 8))
 
         self.update_results("")
         self.refresh_cart()

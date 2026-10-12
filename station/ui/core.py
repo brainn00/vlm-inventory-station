@@ -37,7 +37,7 @@ COLORS = {
     "ok_bg": "#dcfce7",
 }
 
-MIN_FONT, MAX_FONT = 10, 28
+MIN_FONT, MAX_FONT = 10, 24
 
 
 class StationApp:
@@ -106,7 +106,8 @@ class StationApp:
         st.configure("Huge.TLabel", font=self.fonts["huge"])
         st.configure("Big.TLabel", font=self.fonts["big"])
         st.configure("Bold.TLabel", font=self.fonts["bold"])
-        st.configure("TCheckbutton", background=c["bg"], font=self.fonts["body"])
+        st.configure("TCheckbutton", background=c["bg"], font=self.fonts["body"],
+                     indicatorsize=self.fonts["body"].metrics("linespace") - 4, padding=4)
         st.configure("Panel.TCheckbutton", background=c["panel"])
         st.configure("TButton", padding=(14, 8), font=self.fonts["body"])
         st.configure("Big.TButton", padding=(28, 22), font=self.fonts["big"])

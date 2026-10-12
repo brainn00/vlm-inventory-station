@@ -61,6 +61,15 @@ class CatalogTest(unittest.TestCase):
     def test_category_filter(self):
         self.assertEqual(ids(self.cat.search("drill cat:power")), [1])
 
+    def test_search_any_ranks_by_words_matched(self):
+        self.assertEqual(self.cat.search("orange cordless drill"), [])
+        found = ids(self.cat.search_any("orange cordless drill"))
+        self.assertEqual(found[0], 1)            # 2 words matched
+        self.assertIn(5, found)                  # 1 word matched
+
+    def test_search_any_prefers_full_match(self):
+        self.assertEqual(ids(self.cat.search_any("drill cordless")), [1])
+
     def test_parse_query(self):
         self.assertEqual(parse_query("LED tray:20 cat:tools"), (["led"], 20, "tools"))
 
