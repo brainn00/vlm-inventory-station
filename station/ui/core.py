@@ -49,6 +49,9 @@ class StationApp:
         self.screen = None
         self.dialogs = []
         self._idle_job = None
+        self._warn_job = None
+        self._warning = None
+        self._last_touch = time.monotonic()
         self._keys = ""
         self._last_key = 0.0
         self.font_size = max(MIN_FONT, min(MAX_FONT, settings.font_size))
@@ -241,18 +244,87 @@ class StationApp:
 
     # ----------------------------------------------------------- idle timer
 
+    def _cart_has_lines(self):
+        return bool(getattr(self.screen, "cart", None))
+
+    def _timeout_seconds(self):
+        """Idle timeout now. A cart with lines gets the longer cart timeout."""
+        if self._cart_has_lines():
+            return max(self.settings.idle_timeout_seconds, self.settings.idle_timeout_cart_seconds)
+        return self.settings.idle_timeout_seconds
+
+    def _warning_seconds(self, timeout):
+        warn = self.settings.idle_warning_seconds
+        if warn <= 0:
+            return 0
+        return warn if warn < timeout else timeout // 2
+
+    def _cancel_idle_jobs(self):
+        for name in ("_idle_job", "_warn_job"):
+            job = getattr(self, name)
+            if job is not None:
+                self.root.after_cancel(job)
+                setattr(self, name, None)
+
     def touch(self, _event=None):
-        if self._idle_job is not None:
-            self.root.after_cancel(self._idle_job)
-            self._idle_job = None
-        if self.user is not None and self.settings.idle_timeout_seconds > 0:
-            self._idle_job = self.root.after(self.settings.idle_timeout_seconds * 1000,
-                                             self.idle_timeout)
+        """Any key or tap. Closes the warning and restarts both timers."""
+        self._last_touch = time.monotonic()
+        if self._warning is not None:
+            self._warning.close()
+        self._arm_idle_jobs()
+
+    def _arm_idle_jobs(self):
+        """Schedule the warning and the logout, counted from the last touch.
+
+        The timeout depends on the cart, and a tap can add the first line
+        after touch() ran. So both jobs check the clock when they fire and
+        re-arm if the timeout moved.
+        """
+        self._cancel_idle_jobs()
+        if self.user is None or self.settings.idle_timeout_seconds <= 0:
+            return
+        timeout = self._timeout_seconds()
+        warn = self._warning_seconds(timeout)
+        elapsed = time.monotonic() - self._last_touch
+        self._idle_job = self.root.after(max(0, int((timeout - elapsed) * 1000)), self._logout_due)
+        if warn and self._warning is None:
+            self._warn_job = self.root.after(max(0, int((timeout - warn - elapsed) * 1000)),
+                                             self._warning_due)
+
+    def _warning_due(self):
+        self._warn_job = None
+        timeout = self._timeout_seconds()
+        left = timeout - self._warning_seconds(timeout) - (time.monotonic() - self._last_touch)
+        if left > 1.0:
+            self._arm_idle_jobs()
+        else:
+            self._show_idle_warning()
+
+    def _logout_due(self):
+        self._idle_job = None
+        if self._timeout_seconds() - (time.monotonic() - self._last_touch) > 1.0:
+            self._arm_idle_jobs()
+        else:
+            self.idle_timeout()
+
+    def _show_idle_warning(self):
+        if self.user is None or self._warning is not None:
+            return
+        warn = self._warning_seconds(self._timeout_seconds())
+        if warn:
+            self._warning = IdleWarning(self, warn)
 
     def idle_timeout(self):
         self._idle_job = None
-        if self.user is not None:
-            self.logout(f"Logged out after {self.settings.idle_timeout_seconds} seconds with no activity.")
+        if self.user is None:
+            return
+        timeout = self._timeout_seconds()
+        saved = "" if not self._cart_has_lines() else " Your cart was not saved."
+        if timeout % 60 == 0:
+            span = f"{timeout // 60} minute{'s' if timeout > 60 else ''}"
+        else:
+            span = f"{timeout} seconds"
+        self.logout(f"Logged out after {span} with no activity.{saved}")
 
     # -------------------------------------------------------------- dialogs
 
@@ -391,6 +463,48 @@ class Dialog(tk.Toplevel):
             self.destroy()
         except tk.TclError:
             pass
+
+
+class IdleWarning(Dialog):
+    """The "Still there?" popup. Counts down once a second until it closes.
+
+    Any key or tap reaches app.touch(), which closes it. Closing cancels the
+    countdown job, so nothing runs on a destroyed widget.
+    """
+
+    def __init__(self, app, seconds):
+        self.left = seconds
+        self._tick_job = None
+        self._count = None
+        super().__init__(app, "Still there?", buttons=[("I'm still here", "BigPrimary.TButton", None)],
+                         build_body=self._build)
+        self._tick_job = self.after(1000, self._tick)
+
+    def _build(self, dialog, body):
+        self._count = ttk.Label(body, text=self._text(), wraplength=self.app.font_size * 40,
+                                background=COLORS["panel"])
+        self._count.pack(anchor="w")
+
+    def _text(self):
+        return f"You will be logged out in {self.left} second{'' if self.left == 1 else 's'}."
+
+    def _tick(self):
+        self._tick_job = None
+        self.left = max(0, self.left - 1)
+        self._count.configure(text=self._text())
+        if self.left > 0:
+            self._tick_job = self.after(1000, self._tick)
+
+    def close(self):
+        if self._tick_job is not None:
+            try:
+                self.after_cancel(self._tick_job)
+            except tk.TclError:
+                pass
+            self._tick_job = None
+        if self.app._warning is self:
+            self.app._warning = None
+        super().close()
 
 
 def run(settings, svc):
