@@ -236,7 +236,8 @@ class LowStockTest(ServiceTestCase):
                 raise RuntimeError("relay down")
         svc = InventoryService(self.conn, Broken())
         solder = self.item("Solder, 63/37 rosin core")
-        svc.check_out(self.op, [CartLine(9, solder["id"])])
+        with self.assertLogs("station.services", "ERROR"):
+            svc.check_out(self.op, [CartLine(9, solder["id"])])
         self.assertEqual(self.qty("Solder, 63/37 rosin core"), 3)
 
 

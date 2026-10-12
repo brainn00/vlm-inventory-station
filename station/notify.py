@@ -6,6 +6,7 @@ keeps working either way: a failed email never blocks a checkout.
 
 import logging
 import smtplib
+import threading
 from email.message import EmailMessage
 
 log = logging.getLogger(__name__)
@@ -57,3 +58,25 @@ class Notifier:
             return code == 250, f"{self.s.smtp_host}:{self.s.smtp_port} answered {code}"
         except (OSError, smtplib.SMTPException) as e:
             return False, f"{self.s.smtp_host}:{self.s.smtp_port} unreachable ({e})"
+
+
+class BackgroundNotifier:
+    """Sends low-stock email on a worker thread.
+
+    An SMTP relay can take up to 10 seconds to time out. Sending on the
+    screen's thread would freeze the station for that long, so the station
+    hands the email to this class and moves on.
+    """
+
+    def __init__(self, notifier):
+        self.notifier = notifier
+
+    def send_low_stock(self, items):
+        items = [dict(i) for i in items]
+        t = threading.Thread(target=self.notifier.send_low_stock, args=(items,),
+                             name="low-stock-email", daemon=True)
+        t.start()
+        return t
+
+    def check(self):
+        return self.notifier.check()
