@@ -19,6 +19,7 @@ class Settings:
     log_dir: Path = APP_DIR / "logs"
     backup_dir: Path = APP_DIR / "backups"
     backup_keep: int = 14
+    export_dir: Path = APP_DIR / "exports"
     smtp_host: str = ""
     smtp_port: int = 25
     from_addr: str = ""
@@ -52,6 +53,7 @@ def load(path=None):
         s.log_dir = _path(sec.get("logs", str(s.log_dir)))
         s.backup_dir = _path(sec.get("backups", str(s.backup_dir)))
         s.backup_keep = sec.getint("backup_keep", s.backup_keep)
+        s.export_dir = _path(sec.get("exports", str(s.export_dir)))
     if cp.has_section("email"):
         sec = cp["email"]
         s.smtp_host = sec.get("smtp_host", "").strip()
