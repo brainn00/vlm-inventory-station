@@ -3,6 +3,7 @@
 import tkinter as tk
 from tkinter import ttk
 
+from ..search import words as search_words
 from ..services import CHECK_IN, CHECK_OUT, BusyError, CartLine, ValidationError
 from .core import COLORS
 from .widgets import Screen, SearchBox, Table, form_dialog
@@ -316,13 +317,63 @@ class CartScreen(Screen):
             self.refresh_cart()
             return None
 
+        def after_build(dialog, body, holders):
+            self._build_suggestions(dialog, body, holders)
+
         form_dialog(self.app, "Item not in the list", [
             {"key": "text", "label": "What is it?", "value": prefill},
             {"key": "qty", "label": "How many?", "kind": "int", "value": 1},
             {"key": "tray", "label": "Which tray?", "kind": "int",
              "help": "Optional. The tray number on the VLM screen."},
-        ], submit, submit_label="Add to cart",
+        ], submit, submit_label="Add to cart", after_build=after_build,
             text="Describe it in your own words. An admin will match it to the catalog later.")
+
+    def other_suggestions(self, text):
+        """Up to 3 catalog items the Other text may really mean."""
+        text = text.strip()
+        if not text:
+            return []
+        catalog = self.svc.catalog()
+        found = catalog.search(text, limit=3)
+        if found:
+            return found
+        # No item has every word. Offer partial matches only when at least two
+        # of the typed words hit, so one common word does not add noise.
+        if len(set(search_words(text))) >= 2:
+            return catalog.search_any(text, limit=3, min_hits=2)
+        return []
+
+    def _build_suggestions(self, dialog, body, holders):
+        """Add the "Did you mean:" tap targets under the Other fields."""
+        area = ttk.Frame(body, style="Panel.TFrame")
+        area.grid(row=len(holders), column=0, columnspan=3, sticky="ew")
+        text_var, qty_var = holders["text"][0], holders["qty"][0]
+
+        def pick(item):
+            try:
+                qty = int(qty_var.get().strip())
+            except ValueError:
+                qty = 1
+            dialog.close()
+            self.add_item(item, qty if qty >= 1 else 1)
+
+        def refresh(*_):
+            for child in area.winfo_children():
+                child.destroy()
+            items = self.other_suggestions(text_var.get())
+            if not items:
+                return
+            ttk.Label(area, text="Did you mean:", style="Bold.TLabel",
+                      background=COLORS["panel"]).pack(anchor="w", pady=(10, 4))
+            for item in items:
+                label = item["name"]
+                if item.get("tray_number") is not None:
+                    label += f"   (tray {item['tray_number']})"
+                ttk.Button(area, text=label, command=lambda item=item: pick(item)).pack(
+                    fill="x", pady=3, ipady=10)
+
+        text_var.trace_add("write", refresh)
+        refresh()
 
     def toggle_out(self, item, on):
         self.cart = [l for l in self.cart if not (l["item"] and l["item"]["id"] == item["id"])]

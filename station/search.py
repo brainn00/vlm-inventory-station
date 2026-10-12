@@ -140,12 +140,15 @@ class Catalog:
         found = [item for _, item in results]
         return found[:limit] if limit else found
 
-    def search_any(self, query, limit=None):
+    def search_any(self, query, limit=None, min_hits=1):
         """Items matching any typed word, most words matched first.
 
         Used by the review queue. "orange high temp tape" finds nothing with
         search() because no item has every word, but "tape" alone finds
         Kapton tape, which is the likely match.
+
+        min_hits is how many distinct typed words an item must match when no
+        item matches them all. The default of 1 keeps any partial match.
         """
         terms = parse_query(query)[0]
         exact = self.search(query, limit=limit)
@@ -157,6 +160,7 @@ class Catalog:
                 key = id(item)
                 hits, _, _ = scored.get(key, (0, 0, item))
                 scored[key] = (hits + 1, rank, item)
-        ordered = sorted(scored.values(), key=lambda s: (-s[0], str(s[2].get("name", "")).lower()))
+        kept = [s for s in scored.values() if s[0] >= min_hits]
+        ordered = sorted(kept, key=lambda s: (-s[0], str(s[2].get("name", "")).lower()))
         found = [s[2] for s in ordered]
         return found[:limit] if limit else found
