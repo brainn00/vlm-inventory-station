@@ -339,6 +339,9 @@ class Dialog(tk.Toplevel):
             b.pack(side="right", padx=(8, 0))
             self.buttons.append(b)
         self.bind("<Escape>", lambda e: self.close())
+        # Enter acts like the primary (rightmost) button.
+        self.bind("<Return>", self._enter)
+        self.bind("<KP_Enter>", self._enter)
 
         self.update_idletasks()
         x = app.root.winfo_rootx() + (app.root.winfo_width() - self.winfo_reqwidth()) // 2
@@ -353,6 +356,22 @@ class Dialog(tk.Toplevel):
         (self.first_input or self.buttons[0]).focus_set()
 
     first_input = None
+
+    def _enter(self, event=None):
+        """Enter presses the primary button, but only in forms and plain alerts.
+
+        A badge reader types the number and then presses Enter. If a Yes/No
+        question were left open, the next person's badge tap would answer it
+        ("Save anyway", "Discard"). So a question with no text box ignores
+        Enter and needs a tap.
+        """
+        if not (self.winfo_exists() and self.buttons):
+            return "break"
+        if self.first_input is None and len(self.buttons) > 1:
+            return "break"
+        # The primary button is the last one passed in, so it is buttons[0].
+        self.buttons[0].invoke()
+        return "break"
 
     def _press(self, cb):
         if cb is None:

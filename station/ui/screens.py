@@ -137,7 +137,7 @@ class CartScreen(Screen):
     for each, so returning the usual things takes one tap.
     """
 
-    def __init__(self, parent, app, mode=CHECK_OUT):
+    def __init__(self, parent, app, mode=CHECK_OUT, cart=None):
         super().__init__(parent, app)
         self.mode = mode
         self.cart = []          # dicts: item (dict or None), free_text, qty
@@ -219,6 +219,8 @@ class CartScreen(Screen):
         self.cart_table.pack(fill="both", expand=True, pady=(6, 8))
 
         self.update_results("")
+        if cart:
+            self.cart = [dict(l) for l in cart]
         self.refresh_cart()
 
     def on_show(self):
@@ -418,6 +420,8 @@ class ConfirmScreen(Screen):
     def __init__(self, parent, app, receipt, cart, mode):
         super().__init__(parent, app)
         self.receipt = receipt
+        self.cart = cart
+        self.mode = mode
         self.remaining = app.settings.undo_seconds
         self._job = None
         verb = "Checked out" if mode == CHECK_OUT else "Checked in"
@@ -440,11 +444,12 @@ class ConfirmScreen(Screen):
 
         row = ttk.Frame(self, padding=(0, 30, 0, 0))
         row.pack(fill="x")
-        self.undo_btn = ttk.Button(row, style="BigDanger.TButton", command=self.undo)
-        self.undo_btn.pack(side="left")
+        # Done is first and big. Undo is small so a brushed glove cannot hit it.
         self.done_btn = ttk.Button(row, text="Done", style="BigGood.TButton",
                                    command=lambda: app.logout())
-        self.done_btn.pack(side="left", padx=16)
+        self.done_btn.pack(side="left")
+        self.undo_btn = ttk.Button(row, command=self.undo)
+        self.undo_btn.pack(side="left", padx=24)
 
     def on_show(self):
         self.done_btn.focus_set()
@@ -457,7 +462,7 @@ class ConfirmScreen(Screen):
             self._job = None
             self.app.logout("Saved. You are logged out.")
             return
-        self.undo_btn.configure(text=f"Undo ({self.remaining})")
+        self.undo_btn.configure(text=f"Undo and fix ({self.remaining})")
         self.remaining -= 1
         self._job = self.after(1000, self._tick)
 
@@ -467,12 +472,14 @@ class ConfirmScreen(Screen):
             self._job = None
         try:
             self.svc.undo(self.receipt.batch_id, self.app.user["id"])
-            message, kind = "Undone. Nothing from that save counts now.", "info"
         except (ValidationError, BusyError) as e:
-            message, kind = f"Undo did not work: {e}", "error"
-        # Show Home first: switching screens closes any open popup.
-        self.app.show(HomeScreen)
-        self.app.alert(message, kind=kind)
+            # Show Home first: switching screens closes any open popup.
+            self.app.show(HomeScreen)
+            self.app.alert(f"Undo did not work: {e}", kind="error")
+            return
+        # Bring the cart back so the user can fix it and save again.
+        self.app.show(CartScreen, mode=self.mode, cart=self.cart)
+        self.app.alert("Undone. Your cart is back. Fix it and save again.")
 
     def destroy(self):
         if self._job:
