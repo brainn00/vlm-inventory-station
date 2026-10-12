@@ -461,6 +461,30 @@ class InventoryService:
                 out.append(row)
         return sorted(out, key=lambda r: r["name"].lower())
 
+    def frequent_items(self, user_id, days=30, limit=6):
+        """Active catalog items this user checked out most in the last days.
+
+        Counts check out lines. Undo rows and lines that were undone do not
+        count, and neither do free-text lines. Each row has the items columns
+        plus times.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT i.*, COUNT(*) AS times
+            FROM transactions t JOIN items i ON i.id = t.item_id
+            WHERE t.user_id = ? AND t.action = ?
+              AND t.reverses_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+              AND t.item_id IS NOT NULL AND i.active = 1
+              AND t.created_at >= datetime('now', 'localtime', ?)
+            GROUP BY i.id
+            ORDER BY times DESC, i.name COLLATE NOCASE
+            LIMIT ?
+            """,
+            (user_id, CHECK_OUT, f"-{int(days)} days", int(limit)),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def all_items_out(self):
         """Every returnable out right now, with who has it."""
         held = self._holdings()

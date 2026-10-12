@@ -7,6 +7,7 @@ from ..services import CHECK_IN, CHECK_OUT, BusyError, CartLine, ValidationError
 from .core import COLORS
 from .widgets import Screen, SearchBox, Table, form_dialog
 
+USUAL_NAME_MAX = 22
 SEARCH_HINT = "Type to search. Try: drill, gloves, tray:3, cat:ppe. Press Enter to add the top match."
 
 
@@ -153,6 +154,11 @@ class CartScreen(Screen):
                               "Tick what you are returning, or search for what you are putting in."),
                   style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
 
+        self.usual_row = None
+        self.usual_buttons = []
+        if checking_out:
+            self._build_usual_row(app)
+
         main = ttk.Frame(self)
         main.pack(fill="both", expand=True)
         main.columnconfigure(0, weight=3, uniform="cart")
@@ -217,6 +223,33 @@ class CartScreen(Screen):
 
     def on_show(self):
         self.search.focus()
+
+    # ------------------------------------------------------------- my usual
+
+    @staticmethod
+    def _usual_text(item):
+        """Button text: the name cut to 22 characters, then the tray."""
+        name = item["name"]
+        if len(name) > USUAL_NAME_MAX:
+            name = name[:USUAL_NAME_MAX - 1].rstrip() + "…"
+        tray = tray_label(item)
+        return f"{name}\ntray {tray}" if tray else name
+
+    def _build_usual_row(self, app):
+        """Buttons for the items this user takes most. Hidden when there are none."""
+        items = self.svc.frequent_items(app.user["id"])
+        self.usual_buttons = []
+        if not items:
+            return
+        ttk.Style(self).configure("Usual.TButton", padding=(8, 8), font=app.fonts["bold"])
+        self.usual_row = ttk.Frame(self)
+        self.usual_row.pack(fill="x", pady=(0, 10))
+        ttk.Label(self.usual_row, text="My usual:", style="Big.TLabel").pack(side="left", padx=(0, 12))
+        for item in items:
+            btn = ttk.Button(self.usual_row, text=self._usual_text(item), style="Usual.TButton",
+                             command=lambda it=item: self.add_item(it))
+            btn.pack(side="left", padx=(0, 8))
+            self.usual_buttons.append(btn)
 
     # --------------------------------------------------------------- search
 
