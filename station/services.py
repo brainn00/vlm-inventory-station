@@ -41,6 +41,8 @@ class CartLine:
     qty: int
     item_id: Optional[int] = None
     free_text: Optional[str] = None
+    # Only for "Other" lines: which tray the person says the item is in.
+    tray_number: Optional[int] = None
 
 
 @dataclass
@@ -234,6 +236,19 @@ class InventoryService:
     def _invalidate(self):
         self._catalog = None
 
+    @staticmethod
+    def _tray(tray_number):
+        """A tray number, or None when blank. Trays start at 1."""
+        if tray_number is None or tray_number == "":
+            return None
+        try:
+            tray = int(tray_number)
+        except (TypeError, ValueError):
+            raise ValidationError("Tray must be a whole number.") from None
+        if tray < 1:
+            raise ValidationError("Tray must be 1 or more.")
+        return tray
+
     def create_item(self, name, kind, tray_number=None, category="", keywords="",
                     current_qty=0, min_qty=0):
         name = (name or "").strip()
@@ -243,6 +258,7 @@ class InventoryService:
             raise ValidationError("Kind must be returnable or consumable.")
         if int(current_qty) < 0 or int(min_qty) < 0:
             raise ValidationError("Quantities cannot be negative.")
+        tray_number = self._tray(tray_number)
         with self._write() as c:
             cur = c.execute(
                 "INSERT INTO items (name, kind, tray_number, category, keywords, current_qty, min_qty)"
@@ -271,6 +287,8 @@ class InventoryService:
             fields["min_qty"] = int(fields["min_qty"])
             if fields["min_qty"] < 0:
                 raise ValidationError("Quantities cannot be negative.")
+        if "tray_number" in fields:
+            fields["tray_number"] = self._tray(fields["tray_number"])
         for key in ("category", "keywords"):
             if key in fields:
                 fields[key] = (fields[key] or "").strip()
@@ -333,6 +351,8 @@ class InventoryService:
                 # A badge tapped into the wrong box. History is permanent, so
                 # a badge number must never be saved there.
                 raise ValidationError("That looks like a badge number. Describe the item in words.")
+            if line.item_id is None:
+                self._tray(line.tray_number)
         receipt = Receipt(batch_id=uuid.uuid4().hex)
         sign = -1 if action == CHECK_OUT else 1
         with self._write() as c:
@@ -340,10 +360,12 @@ class InventoryService:
                 if line.item_id is not None:
                     self._item(line.item_id)
                 free = (line.free_text or "").strip() or None
+                # A catalog item already knows its tray, so only Other lines keep one.
+                tray = self._tray(line.tray_number) if line.item_id is None else None
                 cur = c.execute(
-                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, action, qty, needs_review)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (receipt.batch_id, user_id, line.item_id, free, action, line.qty,
+                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, tray_number,"
+                    " action, qty, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (receipt.batch_id, user_id, line.item_id, free, tray, action, line.qty,
                      1 if line.item_id is None else 0),
                 )
                 receipt.transaction_ids.append(cur.lastrowid)
@@ -371,10 +393,10 @@ class InventoryService:
             undo_batch = uuid.uuid4().hex
             for r in rows:
                 c.execute(
-                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, action, qty, reverses_id, note)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'undo')",
-                    (undo_batch, user_id, r["item_id"], r["free_text"], OPPOSITE[r["action"]],
-                     r["qty"], r["id"]),
+                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, tray_number,"
+                    " action, qty, reverses_id, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'undo')",
+                    (undo_batch, user_id, r["item_id"], r["free_text"], r["tray_number"],
+                     OPPOSITE[r["action"]], r["qty"], r["id"]),
                 )
                 if r["item_id"] is not None:
                     sign = 1 if r["action"] == CHECK_OUT else -1
@@ -484,30 +506,70 @@ class InventoryService:
             raise ValidationError("That entry is not in the review queue.")
         return t
 
+    def _link(self, t, item_id, add_keywords):
+        """Link review row t to an item inside an open save. Returns low stock."""
+        item = self._item(item_id)
+        self.conn.execute(
+            "UPDATE transactions SET item_id = ?, needs_review = 0 WHERE id = ?",
+            (item_id, t["id"]),
+        )
+        sign = -1 if t["action"] == CHECK_OUT else 1
+        low = self._apply(item_id, sign * t["qty"])
+        if add_keywords and t["free_text"]:
+            known = set(words(f"{item['name']} {item['keywords']}"))
+            new = [w for w in words(t["free_text"]) if w not in known]
+            if new:
+                keywords = " ".join(filter(None, [item["keywords"], *dict.fromkeys(new)]))
+                self.conn.execute("UPDATE items SET keywords = ? WHERE id = ?", (keywords, item_id))
+        return low
+
     def resolve_review(self, transaction_id, item_id, add_keywords=True):
         """Link a free-text line to a catalog item.
 
         The line's quantity now applies to the item's count, and the
         free-text words become keywords so the next search finds the item.
         """
-        with self._write() as c:
+        with self._write():
             t = self._review_row(transaction_id)
-            item = self._item(item_id)
-            c.execute(
-                "UPDATE transactions SET item_id = ?, needs_review = 0 WHERE id = ?",
-                (item_id, transaction_id),
-            )
-            sign = -1 if t["action"] == CHECK_OUT else 1
-            low = self._apply(item_id, sign * t["qty"])
-            if add_keywords and t["free_text"]:
-                known = set(words(f"{item['name']} {item['keywords']}"))
-                new = [w for w in words(t["free_text"]) if w not in known]
-                if new:
-                    keywords = " ".join(filter(None, [item["keywords"], *dict.fromkeys(new)]))
-                    c.execute("UPDATE items SET keywords = ? WHERE id = ?", (keywords, item_id))
+            low = self._link(t, item_id, add_keywords)
         self._invalidate()
         log.info("Review: linked transaction %s to item %s", transaction_id, item_id)
         self._notify([low] if low else [])
+
+    def create_item_from_review(self, transaction_id, name, kind, tray_number=None, category="",
+                                keywords="", min_qty=0, add_keywords=True):
+        """Create a catalog item from a review line and link the line to it.
+
+        The item starts at 0 and the line's quantity is then applied, so a
+        check in of 6 water bottles gives a new item with 6 on hand. Asking
+        for a separate starting count would count them twice. A check out
+        line leaves the new item below 0 until someone counts the tray.
+
+        Both steps happen in one save: either the item exists and the line
+        is linked, or neither happened.
+        """
+        name = (name or "").strip()
+        if not name:
+            raise ValidationError("Item name is required.")
+        if kind not in ("returnable", "consumable"):
+            raise ValidationError("Kind must be returnable or consumable.")
+        if int(min_qty or 0) < 0:
+            raise ValidationError("Quantities cannot be negative.")
+        tray_number = self._tray(tray_number)
+        with self._write() as c:
+            t = self._review_row(transaction_id)
+            cur = c.execute(
+                "INSERT INTO items (name, kind, tray_number, category, keywords, current_qty, min_qty)"
+                " VALUES (?, ?, ?, ?, ?, 0, ?)",
+                (name, kind, tray_number, (category or "").strip(), (keywords or "").strip(),
+                 int(min_qty or 0)),
+            )
+            item_id = cur.lastrowid
+            low = self._link(t, item_id, add_keywords)
+        self._invalidate()
+        log.info("Review: created item %s (%s) from transaction %s", item_id, name, transaction_id)
+        self._notify([low] if low else [])
+        return item_id
 
     def dismiss_review(self, transaction_id):
         """Clear a free-text line that matches no catalog item, such as a
@@ -518,6 +580,36 @@ class InventoryService:
         log.info("Review: dismissed transaction %s", transaction_id)
 
     # ---------------------------------------------------------------- reports
+
+    def other_line_trend(self):
+        """How many saved lines were "Other", this week and last week.
+
+        A week here is the last 7 days, and the 7 before that. An Other line
+        still counts as Other after review links it, because what matters is
+        that the person could not find the item. Undo rows, the lines they
+        reversed, and counts are left out.
+
+        When the Other share drops to a few lines a week, the catalog covers
+        what people actually use.
+        """
+        row = self.conn.execute(
+            """
+            SELECT
+              SUM(CASE WHEN created_at >= datetime('now', 'localtime', '-7 days')
+                        AND free_text IS NOT NULL THEN 1 ELSE 0 END),
+              SUM(CASE WHEN created_at >= datetime('now', 'localtime', '-7 days') THEN 1 ELSE 0 END),
+              SUM(CASE WHEN created_at <  datetime('now', 'localtime', '-7 days')
+                        AND free_text IS NOT NULL THEN 1 ELSE 0 END),
+              SUM(CASE WHEN created_at <  datetime('now', 'localtime', '-7 days') THEN 1 ELSE 0 END)
+            FROM transactions t
+            WHERE action IN ('check_out', 'check_in')
+              AND reverses_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+              AND created_at >= datetime('now', 'localtime', '-14 days')
+            """
+        ).fetchone()
+        keys = ("this_week_other", "this_week_total", "last_week_other", "last_week_total")
+        return {k: (v or 0) for k, v in zip(keys, row)}
 
     def history(self, limit=200):
         """Most recent transactions first, with names filled in."""
@@ -557,11 +649,12 @@ class InventoryService:
         ).fetchall()
         with open(paths["transactions"], "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
-            w.writerow(["id", "created_at", "batch_id", "user", "item", "free_text", "action",
+            w.writerow(["id", "created_at", "batch_id", "user", "item", "free_text", "tray", "action",
                         "qty", "needs_review", "reverses_id", "note"])
             for t in rows:
                 w.writerow([t["id"], t["created_at"], t["batch_id"], t["user_name"],
-                            t["item_name"] or "", t["free_text"] or "", t["action"], t["qty"],
+                            t["item_name"] or "", t["free_text"] or "",
+                            "" if t["tray_number"] is None else t["tray_number"], t["action"], t["qty"],
                             t["needs_review"], t["reverses_id"] or "", t["note"]])
         log.info("Exported CSV to %s", dest_dir)
         return paths

@@ -54,6 +54,7 @@ def main():
     svc.check_out(admin["id"], [CartLine(1, item["Heat gun"])])
     svc.check_out(op["id"], [CartLine(9, item["Solder, 63/37 rosin core"])])
     svc.check_out(op["id"], [CartLine(2, free_text="orange high temp tape")])
+    svc.check_in(op["id"], [CartLine(6, free_text="water bottles", tray_number=4)])
 
     root = tk.Tk()
     root.attributes("-topmost", True)

@@ -11,6 +11,16 @@ ROLES = ["operator", "admin"]
 ACTION_LABELS = {"check_out": "Check out", "check_in": "Check in", "count": "Count"}
 
 
+def trend_text(t):
+    """'Other lines: 4 of 20 this week (20%), 9 of 25 last week (36%). ...'"""
+    def part(other, total, label):
+        pct = f" ({round(100 * other / total)}%)" if total else ""
+        return f"{other} of {total} {label}{pct}"
+    return ("Other lines: " + part(t["this_week_other"], t["this_week_total"], "this week") + ", "
+            + part(t["last_week_other"], t["last_week_total"], "last week")
+            + ". When this stays low, the catalog covers what people use.")
+
+
 def tray_text(row):
     return "" if row["tray_number"] is None else str(row["tray_number"])
 
@@ -146,12 +156,15 @@ class ReviewTab(Tab):
         super().__init__(nb, screen)
         ttk.Label(self, text="Lines typed under \"Other\". Link each one to a catalog item. "
                              "Its quantity then counts, and its words become search words.",
-                  style="Muted.TLabel", wraplength=1100).pack(anchor="w", pady=(0, 8))
+                  style="Muted.TLabel", wraplength=1100).pack(anchor="w")
+        self.trend = ttk.Label(self, style="Bold.TLabel", wraplength=1100)
+        self.trend.pack(anchor="w", pady=(2, 8))
         row = ttk.Frame(self, padding=(0, 10, 0, 0))
         row.pack(side="bottom", fill="x")
         self.queue = self.table(self, [
             ("when", "When", 17, "w"), ("who", "Who", 14, "w"), ("action", "Action", 10, "w"),
-            ("qty", "Qty", 5, "center"), ("text", "What they typed", 30, "w"),
+            ("qty", "Qty", 5, "center"), ("tray", "Tray", 6, "center"),
+            ("text", "What they typed", 30, "w"),
         ], height=4)
         self.queue.pack(fill="both", expand=True)
         self.queue.tree.bind("<<TreeviewSelect>>", lambda e: self._prefill())
@@ -175,7 +188,9 @@ class ReviewTab(Tab):
 
     def refresh(self):
         self.queue.fill(self.svc.review_queue(), lambda t: (
-            t["created_at"][:16], t["user_name"], ACTION_LABELS[t["action"]], t["qty"], t["free_text"]))
+            t["created_at"][:16], t["user_name"], ACTION_LABELS[t["action"]], t["qty"],
+            "" if t["tray_number"] is None else t["tray_number"], t["free_text"]))
+        self.trend.configure(text=trend_text(self.svc.other_line_trend()))
         self.queue.select_first()
         self._prefill()
 
@@ -205,8 +220,33 @@ class ReviewTab(Tab):
 
     def new_item(self):
         t = self.need(self.queue, "a line to review")
-        if t is not None:
-            open_item_form(self, name=t["free_text"].capitalize(), after=lambda new_id: self.link(new_id))
+        if t is None:
+            return
+        add_keywords = self.keywords.instate(["selected"])
+        if t["action"] == "check_out":
+            # The item starts at 0, so a line that took items leaves it below 0.
+            text = (f"This line took {t['qty']}, so the item starts at -{t['qty']}. "
+                    "Use Items > Count to enter what is in the tray now.")
+        else:
+            text = (f"The item starts with the {t['qty']} put in on this line. "
+                    "Use Items > Count later if the tray holds a different number.")
+
+        def submit(v):
+            ok, msg = _try(lambda: self.svc.create_item_from_review(
+                t["id"], v["name"], v["kind"], tray_number=v["tray_number"], category=v["category"],
+                keywords=v["keywords"], min_qty=v["min_qty"] or 0, add_keywords=add_keywords))
+            if not ok:
+                return msg
+            self.screen.refresh_all()
+            return None
+
+        # No "On hand now" box: the line's quantity sets the starting count.
+        fields = [f for f in item_fields(name=t["free_text"].capitalize()) if f["key"] != "current_qty"]
+        for f in fields:
+            if f["key"] == "tray_number":
+                f["value"] = t["tray_number"]
+        form_dialog(self.app, "New item from this line", fields, submit, submit_label="Create and link",
+                    text=text)
 
     def dismiss(self):
         t = self.need(self.queue, "a line to review")

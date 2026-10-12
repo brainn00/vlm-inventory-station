@@ -522,3 +522,133 @@ class TriggerHolesTest(ServiceTestCase):
         names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
         c.close()
         self.assertIn("txn_no_replace", names)
+
+
+class TrayOnOtherLinesTest(ServiceTestCase):
+    """Other lines can say which tray, so review knows where the item went."""
+
+    def test_tray_saved_on_free_text_line(self):
+        r = self.svc.check_in(self.op, [CartLine(6, free_text="water bottles", tray_number=4)])
+        q = self.svc.review_queue()
+        self.assertEqual((q[0]["free_text"], q[0]["tray_number"]), ("water bottles", 4))
+        self.assertEqual(q[0]["id"], r.transaction_ids[0])
+
+    def test_tray_optional(self):
+        self.svc.check_in(self.op, [CartLine(1, free_text="mystery")])
+        self.assertIsNone(self.svc.review_queue()[0]["tray_number"])
+
+    def test_bad_tray_rejected(self):
+        for bad in (0, -3):
+            with self.assertRaises(ValidationError):
+                self.svc.check_in(self.op, [CartLine(1, free_text="x", tray_number=bad)])
+
+    def test_tray_ignored_on_catalog_lines(self):
+        heat = self.item("Heat gun")["id"]
+        r = self.svc.check_out(self.op, [CartLine(1, heat, tray_number=9)])
+        row = self.conn.execute("SELECT tray_number FROM transactions WHERE id = ?",
+                                (r.transaction_ids[0],)).fetchone()
+        self.assertIsNone(row["tray_number"])
+
+    def test_create_from_review_line_starts_at_line_qty(self):
+        r = self.svc.check_in(self.op, [CartLine(6, free_text="water bottles", tray_number=4)])
+        new_id = self.svc.create_item_from_review(
+            r.transaction_ids[0], name="Water bottles", kind="consumable", tray_number=4)
+        item = self.conn.execute("SELECT * FROM items WHERE id = ?", (new_id,)).fetchone()
+        self.assertEqual((item["current_qty"], item["tray_number"]), (6, 4))
+        self.assertEqual(self.svc.review_queue(), [])
+        self.assertEqual([i["id"] for i in self.svc.search("water")], [new_id])
+
+    def test_create_from_review_is_all_or_nothing(self):
+        r = self.svc.check_in(self.op, [CartLine(6, free_text="water bottles")])
+        n = len(self.svc.list_items(include_inactive=True))
+        with self.assertRaises(ValidationError):
+            self.svc.create_item_from_review(r.transaction_ids[0], name="", kind="consumable")
+        self.assertEqual(len(self.svc.list_items(include_inactive=True)), n)
+        self.svc.dismiss_review(r.transaction_ids[0])
+        with self.assertRaises(ValidationError):
+            self.svc.create_item_from_review(r.transaction_ids[0], name="X", kind="consumable")
+        self.assertEqual(len(self.svc.list_items(include_inactive=True)), n)
+
+    def test_tray_column_is_append_only(self):
+        r = self.svc.check_in(self.op, [CartLine(1, free_text="x", tray_number=4)])
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("UPDATE transactions SET tray_number = 5 WHERE id = ?",
+                              (r.transaction_ids[0],))
+
+    def test_old_database_gets_tray_column(self):
+        import tempfile
+        from pathlib import Path
+        path = Path(tempfile.mkdtemp()) / "old.db"
+        c = sqlite3.connect(str(path))
+        c.executescript(db.SCHEMA.replace("    tray_number  INTEGER,\n", ""))
+        c.close()
+        c = db.connect(path)
+        cols = [r[1] for r in c.execute("PRAGMA table_info(transactions)")]
+        c.close()
+        self.assertIn("tray_number", cols)
+
+    def test_create_from_review_rejects_bad_tray(self):
+        r = self.svc.check_in(self.op, [CartLine(6, free_text="water bottles")])
+        n = len(self.svc.list_items(include_inactive=True))
+        for bad in (0, -2, "four"):
+            with self.assertRaises(ValidationError):
+                self.svc.create_item_from_review(
+                    r.transaction_ids[0], name="Water bottles", kind="consumable", tray_number=bad)
+        self.assertEqual(len(self.svc.list_items(include_inactive=True)), n)
+        self.assertEqual(len(self.svc.review_queue()), 1)
+
+    def test_items_reject_bad_tray(self):
+        heat = self.item("Heat gun")["id"]
+        with self.assertRaises(ValidationError):
+            self.svc.create_item("Hex key set", "returnable", tray_number=0)
+        with self.assertRaises(ValidationError):
+            self.svc.update_item(heat, tray_number=-1)
+        self.svc.update_item(heat, tray_number=None)
+        self.assertIsNone(self.item("Heat gun")["tray_number"])
+
+    def test_undo_row_keeps_tray(self):
+        r = self.svc.check_in(self.op, [CartLine(6, free_text="water bottles", tray_number=4)])
+        self.svc.undo(r.batch_id, self.op)
+        row = self.conn.execute("SELECT tray_number FROM transactions WHERE reverses_id = ?",
+                                (r.transaction_ids[0],)).fetchone()
+        self.assertEqual(row["tray_number"], 4)
+
+    def test_export_csv_includes_line_tray(self):
+        self.svc.check_in(self.op, [CartLine(6, free_text="water bottles", tray_number=4)])
+        with tempfile.TemporaryDirectory() as d:
+            paths = self.svc.export_csv(d)
+            with open(paths["transactions"], newline="", encoding="utf-8") as f:
+                txns = list(csv.DictReader(f))
+        self.assertEqual(txns[-1]["tray"], "4")
+
+
+class OtherLineTrendTest(ServiceTestCase):
+    def test_counts_this_week_and_last_week(self):
+        heat = self.item("Heat gun")["id"]
+        rows = [
+            (0, None), (1, "a"), (2, "b"),        # this week: 3 lines, 2 Other
+            (8, "c"), (9, None), (10, None),      # last week: 3 lines, 1 Other
+            (20, "old"),                          # older: ignored
+        ]
+        for days, text in rows:
+            self.conn.execute(
+                "INSERT INTO transactions (created_at, batch_id, user_id, item_id, free_text,"
+                " action, qty, needs_review) VALUES (datetime('now', 'localtime', ?), 'b', ?, ?, ?,"
+                " 'check_in', 1, ?)",
+                (f"-{days} days", self.op, None if text else heat, text, 1 if text else 0))
+        t = self.svc.other_line_trend()
+        self.assertEqual((t["this_week_other"], t["this_week_total"]), (2, 3))
+        self.assertEqual((t["last_week_other"], t["last_week_total"]), (1, 3))
+
+    def test_linked_other_line_still_counts_as_other(self):
+        r = self.svc.check_in(self.op, [CartLine(2, free_text="orange tape")])
+        self.svc.resolve_review(r.transaction_ids[0], self.item("Kapton tape, 1 in")["id"])
+        t = self.svc.other_line_trend()
+        self.assertEqual((t["this_week_other"], t["this_week_total"]), (1, 1))
+
+    def test_undo_and_counts_excluded(self):
+        r = self.svc.check_out(self.op, [CartLine(1, free_text="oops")])
+        self.svc.undo(r.batch_id, self.op)
+        self.svc.count_item(self.item("Heat gun")["id"], 2, self.admin)
+        t = self.svc.other_line_trend()
+        self.assertEqual((t["this_week_other"], t["this_week_total"]), (0, 0))

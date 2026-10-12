@@ -12,7 +12,7 @@ itself, so a bug in the app cannot break them:
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS transactions (
     user_id      INTEGER NOT NULL REFERENCES users (id),
     item_id      INTEGER REFERENCES items (id),
     free_text    TEXT,
+    tray_number  INTEGER,
     action       TEXT    NOT NULL
                  CHECK (action IN ('check_out', 'check_in', 'count')),
     qty          INTEGER NOT NULL,
@@ -102,6 +103,7 @@ WHEN NOT (
     AND NEW.batch_id    =  OLD.batch_id
     AND NEW.user_id     =  OLD.user_id
     AND NEW.free_text   IS OLD.free_text
+    AND NEW.tray_number IS OLD.tray_number
     AND NEW.action      =  OLD.action
     AND NEW.qty         =  OLD.qty
     AND NEW.reverses_id IS OLD.reverses_id
@@ -111,6 +113,17 @@ BEGIN
     SELECT RAISE(ABORT, 'transactions are append-only');
 END;
 """
+
+
+def _migrate(conn):
+    """Bring a database made by an older version up to date.
+
+    Each step checks before it changes anything, so running it twice is safe.
+    """
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(transactions)")}
+    if "tray_number" not in cols:
+        # Version 3: an "Other" line can say which tray the item is in.
+        conn.execute("ALTER TABLE transactions ADD COLUMN tray_number INTEGER")
 
 
 def connect(path):
@@ -128,6 +141,7 @@ def connect(path):
     if str(path) != ":memory:":
         conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.executescript(TRIGGERS)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return conn

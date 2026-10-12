@@ -15,7 +15,7 @@ replaces a Power Apps + SharePoint app.
 - One SQLite file. Python standard library only. Python 3.9 or newer.
 
 **Status:** working prototype on fake data. Not approved for real part data,
-real badge numbers, or a floor PC yet. See [docs/GUIDE.md](docs/GUIDE.md#9-before-go-live).
+real badge numbers, or a floor PC yet. See [docs/GUIDE.md](docs/GUIDE.md#10-before-go-live).
 
 ## Quick start
 
@@ -37,7 +37,7 @@ Demo badges: type `1001` (admin) or `1002` (operator) and press Enter.
 | `python app.py --add-admin "Name"` | Enroll an admin; asks for the badge (hidden). Use this on a new database |
 | `python app.py --export DIR` | Write items and transactions as CSV for Excel |
 | `python app.py --config FILE` | Use a different config file (works with any command) |
-| `python -m unittest discover tests` | Run the 111 tests |
+| `python -m unittest discover tests` | Run the 130 tests |
 
 ## Documentation
 
