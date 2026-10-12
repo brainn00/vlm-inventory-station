@@ -78,6 +78,12 @@ The list under the buttons shows tools you still have out.
 3. Use **+ More** and **- Less** to change how many. **Remove** drops a line.
 4. Press **Save check out**.
 
+**My usual.** Once you have used the station for a while, a row of up to 6
+buttons appears above the search box. They are the items you took most in the
+last 30 days. One tap adds one to your cart.
+
+![My usual](screenshots/18-my-usual.png)
+
 A yellow row means the records show none left. You can still take it. If you
 take more than the records show, the station asks you to confirm and an admin
 recounts later.
@@ -88,6 +94,12 @@ recounts later.
 
 Press **Not in the list? Add "Other"**. Describe it in your own words and say
 how many. Pressing Enter on a search with no results opens this box too.
+
+**Did you mean?** While you type, the box shows catalog items that may be
+what you mean. Tap one to add that item instead. That saves an admin from
+matching it later. If none fit, press **Add to cart** as usual.
+
+![Did you mean](screenshots/19-did-you-mean.png)
 
 **Which tray?** is optional. If you know it (the VLM screen shows the tray
 number), fill it in. It saves the admin a trip to find where the item went.
@@ -120,21 +132,34 @@ your own name first, then off whoever has had it longest, so their name clears.
 
 ### Undo
 
-![Confirmation](screenshots/06-confirm-undo.png)
+![Confirmation](screenshots/20-confirm-done-first.png)
 
-After you save, the station shows what it recorded. Press **Undo** within
-10 seconds if something is wrong, then fix your cart. Press **Done** or wait,
-and you are logged out.
+After you save, the station shows what it recorded. **Done** is the big
+button. If something is wrong, press the small **Undo and fix** button within
+10 seconds. Your cart comes back exactly as it was. Fix it and save again.
+Press **Done** or wait, and you are logged out.
 
 Undo never erases anything. It adds a record that reverses your save.
 
 ### Walking away
 
-After 60 seconds with no tap or key press, the station logs you out. Anything
-not saved is dropped.
+After 60 seconds with no tap or key press, the station logs you out. While
+your cart has items, you get 2 minutes instead, so there is time to walk to the
+VLM and back. 15 seconds before logout, a **Still there?** box counts down. Tap
+**I'm still here** (or anywhere) to keep going. If you are logged out with
+items in the cart, the badge screen says the cart was not saved.
+
+![Still there](screenshots/22-idle-warning.png)
 
 If the last person walked away without logging out, just tap your badge. The
 station logs them out and logs you in. Their unsaved cart is dropped.
+
+### Keyboard shortcut
+
+In popups with a text box, Enter presses the main button (for example **Add
+to cart**). Yes/No questions ignore Enter and need a tap. That is on purpose:
+a badge reader presses Enter after the number, and a badge tap must never
+answer someone else's question.
 
 ### Text too small?
 
@@ -245,6 +270,8 @@ real server names and addresses never get committed.
 | | `from_addr` | blank | Sender address |
 | | `to_addrs` | blank | Recipients, separated by `;` |
 | `[station]` | `idle_timeout_seconds` | `60` | Auto logout (minimum 15) |
+| | `idle_timeout_cart_seconds` | `120` | Auto logout while the cart has items (never less than the above) |
+| | `idle_warning_seconds` | `15` | "Still there?" countdown before logout. 0 turns it off |
 | | `undo_seconds` | `10` | Undo window (minimum 3) |
 | | `fullscreen` | `no` | `yes` on the kiosk PC |
 | | `font_size` | `14` | Starting text size (10 to 24) |
@@ -368,7 +395,7 @@ Database (station/db.py)     one SQLite file, schema, triggers
 
 Each layer talks only to the one below. Screens never write SQL.
 
-Why: the rules live in one place, so they are easy to test (130 tests run in
+Why: the rules live in one place, so they are easy to test (204 tests run in
 seconds with no window and no real database). A new front end, such as a web
 page for supervisors, could reuse the services without touching the rules.
 

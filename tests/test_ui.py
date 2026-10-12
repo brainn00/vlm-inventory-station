@@ -125,7 +125,7 @@ class CheckOutFlowTest(UITestCase):
         self.assertEqual(self.qty("Nitrile gloves, size L (box)"), 8)
         self.app.screen.undo()
         self.pump()
-        self.assertEqual(self.screen_name(), "HomeScreen")
+        self.assertEqual(self.screen_name(), "CartScreen")     # undo brings the cart back
         self.assertEqual(self.qty("Drill, cordless 20V"), 3)
         self.assertEqual(self.qty("Nitrile gloves, size L (box)"), 10)
 

@@ -102,6 +102,33 @@ def main():
         if name == "review":
             app.screen.tabs[0].search.var.set("kapton")
         snap(f"{9 + i:02d}-admin-{name}")
+    # New UX features.
+    app.logout()
+    app.login(op)
+    longest = ["Nitrile gloves, size L (box)", "Solder, 63/37 rosin core", "Zip ties, 8 in (bag)",
+               "Calipers, digital 6 in", "Torque wrench, 3/8 in", "Impact driver, cordless"]
+    for n_times, name in zip((6, 5, 4, 3, 2, 1), longest):
+        for _ in range(n_times):
+            svc.check_out(op["id"], [CartLine(1, item[name])])
+    app.show(CartScreen, mode=CHECK_OUT)
+    snap("18-my-usual")
+    app.screen.add_other(prefill="solder wire")
+    snap("19-did-you-mean")
+    app.close_dialogs()
+    cart = app.screen
+    cart.add_item(dict(svc.search("flux")[0]))
+    lines = list(cart.cart)
+    receipt = svc.check_out(op["id"], [CartLine(l["qty"], l["item"]["id"]) for l in lines])
+    app.show(ConfirmScreen, receipt=receipt, cart=lines, mode=CHECK_OUT)
+    snap("20-confirm-done-first")
+    app.screen.undo()
+    snap("21-undo-cart-back")
+    app.close_dialogs()
+    app._show_idle_warning()
+    snap("22-idle-warning")
+    app.close_dialogs()
+    app.logout()
+    app.login(admin)
     # Large text: buttons must stay on screen.
     app.change_font(+8)
     app.show(AdminScreen, tab=1)

@@ -3,10 +3,12 @@
 import tkinter as tk
 from tkinter import ttk
 
+from ..search import words as search_words
 from ..services import CHECK_IN, CHECK_OUT, BusyError, CartLine, ValidationError
 from .core import COLORS
 from .widgets import Screen, SearchBox, Table, form_dialog
 
+USUAL_NAME_MAX = 22
 SEARCH_HINT = "Type to search. Try: drill, gloves, tray:3, cat:ppe. Press Enter to add the top match."
 
 
@@ -136,7 +138,7 @@ class CartScreen(Screen):
     for each, so returning the usual things takes one tap.
     """
 
-    def __init__(self, parent, app, mode=CHECK_OUT):
+    def __init__(self, parent, app, mode=CHECK_OUT, cart=None):
         super().__init__(parent, app)
         self.mode = mode
         self.cart = []          # dicts: item (dict or None), free_text, qty
@@ -152,6 +154,11 @@ class CartScreen(Screen):
                               if checking_out else
                               "Tick what you are returning, or search for what you are putting in."),
                   style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
+
+        self.usual_row = None
+        self.usual_buttons = []
+        if checking_out:
+            self._build_usual_row(app)
 
         main = ttk.Frame(self)
         main.pack(fill="both", expand=True)
@@ -213,10 +220,50 @@ class CartScreen(Screen):
         self.cart_table.pack(fill="both", expand=True, pady=(6, 8))
 
         self.update_results("")
+        if cart:
+            self.cart = [dict(l) for l in cart]
         self.refresh_cart()
 
     def on_show(self):
         self.search.focus()
+
+    # ------------------------------------------------------------- my usual
+
+    @staticmethod
+    def _usual_text(item, max_chars=USUAL_NAME_MAX):
+        """Button text: the name cut to fit, then the tray."""
+        name = item["name"]
+        if len(name) > max_chars:
+            name = name[:max_chars - 1].rstrip() + "\u2026"
+        tray = tray_label(item)
+        return f"{name}\ntray {tray}" if tray else name
+
+    def _build_usual_row(self, app):
+        """Buttons for the items this user takes most. Hidden when there are none.
+
+        The buttons share the row width equally, and names are cut to fit
+        that width, so six long names never push a button off the screen.
+        """
+        items = self.svc.frequent_items(app.user["id"])
+        self.usual_buttons = []
+        if not items:
+            return
+        ttk.Style(self).configure("Usual.TButton", padding=(8, 8), font=app.fonts["bold"])
+        self.usual_row = ttk.Frame(self)
+        self.usual_row.pack(fill="x", pady=(0, 10))
+        label = ttk.Label(self.usual_row, text="My usual:", style="Big.TLabel")
+        label.grid(row=0, column=0, padx=(0, 12), sticky="w")
+        # The window may not be drawn yet (tests), so fall back to 1280.
+        width = app.root.winfo_width() if app.root.winfo_width() > 200 else 1280
+        free = width - 40 - app.fonts["big"].measure("My usual:") - 12 - 8 * len(items)
+        per_button = free // len(items)
+        max_chars = max(8, min(USUAL_NAME_MAX, per_button // app.fonts["bold"].measure("0") - 2))
+        for col, item in enumerate(items, start=1):
+            btn = ttk.Button(self.usual_row, text=self._usual_text(item, max_chars), style="Usual.TButton",
+                             width=1, command=lambda it=item: self.add_item(it))
+            btn.grid(row=0, column=col, sticky="ew", padx=(0, 8))
+            self.usual_row.columnconfigure(col, weight=1, uniform="usual")
+            self.usual_buttons.append(btn)
 
     # --------------------------------------------------------------- search
 
@@ -281,13 +328,70 @@ class CartScreen(Screen):
             self.refresh_cart()
             return None
 
+        def after_build(dialog, body, holders):
+            self._build_suggestions(dialog, body, holders)
+
         form_dialog(self.app, "Item not in the list", [
             {"key": "text", "label": "What is it?", "value": prefill},
             {"key": "qty", "label": "How many?", "kind": "int", "value": 1},
             {"key": "tray", "label": "Which tray?", "kind": "int",
              "help": "Optional. The tray number on the VLM screen."},
-        ], submit, submit_label="Add to cart",
+        ], submit, submit_label="Add to cart", after_build=after_build,
             text="Describe it in your own words. An admin will match it to the catalog later.")
+
+    def other_suggestions(self, text):
+        """Up to 3 catalog items the Other text may really mean.
+
+        Every typed word matching wins. Otherwise an item must match at least
+        half of the meaningful words: "solder wire" suggests solder, "blue
+        tape" suggests tape, but one hit out of three words shows nothing.
+        Words under 3 letters ("in", "of") are skipped, because they appear
+        inside almost every name.
+        """
+        text = text.strip()
+        if not text:
+            return []
+        catalog = self.svc.catalog()
+        found = catalog.search(text, limit=3)
+        if found:
+            return found
+        meaningful = list(dict.fromkeys(w for w in search_words(text) if len(w) >= 3))
+        if not meaningful:
+            return []
+        need = (len(meaningful) + 1) // 2
+        return catalog.search_any(" ".join(meaningful), limit=3, min_hits=need)
+
+    def _build_suggestions(self, dialog, body, holders):
+        """Add the "Did you mean:" tap targets under the Other fields."""
+        area = ttk.Frame(body, style="Panel.TFrame")
+        area.grid(row=len(holders), column=0, columnspan=3, sticky="ew")
+        text_var, qty_var = holders["text"][0], holders["qty"][0]
+
+        def pick(item):
+            try:
+                qty = int(qty_var.get().strip())
+            except ValueError:
+                qty = 1
+            dialog.close()
+            self.add_item(item, qty if qty >= 1 else 1)
+
+        def refresh(*_):
+            for child in area.winfo_children():
+                child.destroy()
+            items = self.other_suggestions(text_var.get())
+            if not items:
+                return
+            ttk.Label(area, text="Did you mean:", style="Bold.TLabel",
+                      background=COLORS["panel"]).pack(anchor="w", pady=(10, 4))
+            for item in items:
+                label = item["name"]
+                if item.get("tray_number") is not None:
+                    label += f"   (tray {item['tray_number']})"
+                ttk.Button(area, text=label, command=lambda item=item: pick(item)).pack(
+                    fill="x", pady=3, ipady=10)
+
+        text_var.trace_add("write", refresh)
+        refresh()
 
     def toggle_out(self, item, on):
         self.cart = [l for l in self.cart if not (l["item"] and l["item"]["id"] == item["id"])]
@@ -385,6 +489,8 @@ class ConfirmScreen(Screen):
     def __init__(self, parent, app, receipt, cart, mode):
         super().__init__(parent, app)
         self.receipt = receipt
+        self.cart = cart
+        self.mode = mode
         self.remaining = app.settings.undo_seconds
         self._job = None
         verb = "Checked out" if mode == CHECK_OUT else "Checked in"
@@ -407,11 +513,12 @@ class ConfirmScreen(Screen):
 
         row = ttk.Frame(self, padding=(0, 30, 0, 0))
         row.pack(fill="x")
-        self.undo_btn = ttk.Button(row, style="BigDanger.TButton", command=self.undo)
-        self.undo_btn.pack(side="left")
+        # Done is first and big. Undo is small so a brushed glove cannot hit it.
         self.done_btn = ttk.Button(row, text="Done", style="BigGood.TButton",
                                    command=lambda: app.logout())
-        self.done_btn.pack(side="left", padx=16)
+        self.done_btn.pack(side="left")
+        self.undo_btn = ttk.Button(row, command=self.undo)
+        self.undo_btn.pack(side="left", padx=24)
 
     def on_show(self):
         self.done_btn.focus_set()
@@ -424,7 +531,7 @@ class ConfirmScreen(Screen):
             self._job = None
             self.app.logout("Saved. You are logged out.")
             return
-        self.undo_btn.configure(text=f"Undo ({self.remaining})")
+        self.undo_btn.configure(text=f"Undo and fix ({self.remaining})")
         self.remaining -= 1
         self._job = self.after(1000, self._tick)
 
@@ -434,12 +541,14 @@ class ConfirmScreen(Screen):
             self._job = None
         try:
             self.svc.undo(self.receipt.batch_id, self.app.user["id"])
-            message, kind = "Undone. Nothing from that save counts now.", "info"
         except (ValidationError, BusyError) as e:
-            message, kind = f"Undo did not work: {e}", "error"
-        # Show Home first: switching screens closes any open popup.
-        self.app.show(HomeScreen)
-        self.app.alert(message, kind=kind)
+            # Show Home first: switching screens closes any open popup.
+            self.app.show(HomeScreen)
+            self.app.alert(f"Undo did not work: {e}", kind="error")
+            return
+        # Bring the cart back so the user can fix it and save again.
+        self.app.show(CartScreen, mode=self.mode, cart=self.cart)
+        self.app.alert("Undone. Your cart is back. Fix it and save again.")
 
     def destroy(self):
         if self._job:
