@@ -223,7 +223,13 @@ class ReviewTab(Tab):
         if t is None:
             return
         add_keywords = self.keywords.instate(["selected"])
-        verb = "taken" if t["action"] == "check_out" else "put in"
+        if t["action"] == "check_out":
+            # The item starts at 0, so a line that took items leaves it below 0.
+            text = (f"This line took {t['qty']}, so the item starts at -{t['qty']}. "
+                    "Use Items > Count to enter what is in the tray now.")
+        else:
+            text = (f"The item starts with the {t['qty']} put in on this line. "
+                    "Use Items > Count later if the tray holds a different number.")
 
         def submit(v):
             ok, msg = _try(lambda: self.svc.create_item_from_review(
@@ -240,8 +246,7 @@ class ReviewTab(Tab):
             if f["key"] == "tray_number":
                 f["value"] = t["tray_number"]
         form_dialog(self.app, "New item from this line", fields, submit, submit_label="Create and link",
-                    text=f"The item starts with the {t['qty']} {verb} on this line. "
-                         "Use Items > Count later if the tray holds a different number.")
+                    text=text)
 
     def dismiss(self):
         t = self.need(self.queue, "a line to review")

@@ -166,6 +166,7 @@ catalog the rest of the shelves.
 3. No matching item? Press **New item from this line**. The name and tray (if the person gave one) are filled in. Set the type and press **Create and link**.
    - There is no "On hand now" box here on purpose. The item starts with the quantity on the line (6 water bottles in, 6 on hand). A separate box would let the same 6 be counted twice.
    - For consumables that matter, do one Items > Count later to confirm the real number.
+   - A line that **took** items (a check out) starts the new item below 0, for example -3. Do an Items > Count right away to enter what is in the tray.
 4. Not inventory at all (a typo, a personal item)? Press **Dismiss**. It stays in History but changes no count.
 
 ### Items tab
@@ -367,7 +368,7 @@ Database (station/db.py)     one SQLite file, schema, triggers
 
 Each layer talks only to the one below. Screens never write SQL.
 
-Why: the rules live in one place, so they are easy to test (125 tests run in
+Why: the rules live in one place, so they are easy to test (130 tests run in
 seconds with no window and no real database). A new front end, such as a web
 page for supervisors, could reuse the services without touching the rules.
 

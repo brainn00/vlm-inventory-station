@@ -236,6 +236,19 @@ class InventoryService:
     def _invalidate(self):
         self._catalog = None
 
+    @staticmethod
+    def _tray(tray_number):
+        """A tray number, or None when blank. Trays start at 1."""
+        if tray_number is None or tray_number == "":
+            return None
+        try:
+            tray = int(tray_number)
+        except (TypeError, ValueError):
+            raise ValidationError("Tray must be a whole number.") from None
+        if tray < 1:
+            raise ValidationError("Tray must be 1 or more.")
+        return tray
+
     def create_item(self, name, kind, tray_number=None, category="", keywords="",
                     current_qty=0, min_qty=0):
         name = (name or "").strip()
@@ -245,6 +258,7 @@ class InventoryService:
             raise ValidationError("Kind must be returnable or consumable.")
         if int(current_qty) < 0 or int(min_qty) < 0:
             raise ValidationError("Quantities cannot be negative.")
+        tray_number = self._tray(tray_number)
         with self._write() as c:
             cur = c.execute(
                 "INSERT INTO items (name, kind, tray_number, category, keywords, current_qty, min_qty)"
@@ -273,6 +287,8 @@ class InventoryService:
             fields["min_qty"] = int(fields["min_qty"])
             if fields["min_qty"] < 0:
                 raise ValidationError("Quantities cannot be negative.")
+        if "tray_number" in fields:
+            fields["tray_number"] = self._tray(fields["tray_number"])
         for key in ("category", "keywords"):
             if key in fields:
                 fields[key] = (fields[key] or "").strip()
@@ -335,8 +351,8 @@ class InventoryService:
                 # A badge tapped into the wrong box. History is permanent, so
                 # a badge number must never be saved there.
                 raise ValidationError("That looks like a badge number. Describe the item in words.")
-            if line.item_id is None and line.tray_number is not None and int(line.tray_number) < 1:
-                raise ValidationError("Tray must be 1 or more.")
+            if line.item_id is None:
+                self._tray(line.tray_number)
         receipt = Receipt(batch_id=uuid.uuid4().hex)
         sign = -1 if action == CHECK_OUT else 1
         with self._write() as c:
@@ -345,7 +361,7 @@ class InventoryService:
                     self._item(line.item_id)
                 free = (line.free_text or "").strip() or None
                 # A catalog item already knows its tray, so only Other lines keep one.
-                tray = int(line.tray_number) if line.item_id is None and line.tray_number else None
+                tray = self._tray(line.tray_number) if line.item_id is None else None
                 cur = c.execute(
                     "INSERT INTO transactions (batch_id, user_id, item_id, free_text, tray_number,"
                     " action, qty, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -377,10 +393,10 @@ class InventoryService:
             undo_batch = uuid.uuid4().hex
             for r in rows:
                 c.execute(
-                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, action, qty, reverses_id, note)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'undo')",
-                    (undo_batch, user_id, r["item_id"], r["free_text"], OPPOSITE[r["action"]],
-                     r["qty"], r["id"]),
+                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, tray_number,"
+                    " action, qty, reverses_id, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'undo')",
+                    (undo_batch, user_id, r["item_id"], r["free_text"], r["tray_number"],
+                     OPPOSITE[r["action"]], r["qty"], r["id"]),
                 )
                 if r["item_id"] is not None:
                     sign = 1 if r["action"] == CHECK_OUT else -1
@@ -526,7 +542,8 @@ class InventoryService:
 
         The item starts at 0 and the line's quantity is then applied, so a
         check in of 6 water bottles gives a new item with 6 on hand. Asking
-        for a separate starting count would count them twice.
+        for a separate starting count would count them twice. A check out
+        line leaves the new item below 0 until someone counts the tray.
 
         Both steps happen in one save: either the item exists and the line
         is linked, or neither happened.
@@ -538,6 +555,7 @@ class InventoryService:
             raise ValidationError("Kind must be returnable or consumable.")
         if int(min_qty or 0) < 0:
             raise ValidationError("Quantities cannot be negative.")
+        tray_number = self._tray(tray_number)
         with self._write() as c:
             t = self._review_row(transaction_id)
             cur = c.execute(
@@ -631,11 +649,12 @@ class InventoryService:
         ).fetchall()
         with open(paths["transactions"], "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
-            w.writerow(["id", "created_at", "batch_id", "user", "item", "free_text", "action",
+            w.writerow(["id", "created_at", "batch_id", "user", "item", "free_text", "tray", "action",
                         "qty", "needs_review", "reverses_id", "note"])
             for t in rows:
                 w.writerow([t["id"], t["created_at"], t["batch_id"], t["user_name"],
-                            t["item_name"] or "", t["free_text"] or "", t["action"], t["qty"],
+                            t["item_name"] or "", t["free_text"] or "",
+                            "" if t["tray_number"] is None else t["tray_number"], t["action"], t["qty"],
                             t["needs_review"], t["reverses_id"] or "", t["note"]])
         log.info("Exported CSV to %s", dest_dir)
         return paths

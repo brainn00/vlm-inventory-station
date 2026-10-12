@@ -365,6 +365,18 @@ class WaterBottleStoryTest(UITestCase):
         self.assertIn("Tray must be 1 or more", dialog.error.cget("text"))
         self.assertEqual(self.app.screen.cart, [])
 
+    def test_new_item_from_check_out_line_explains_start(self):
+        from station.services import CartLine
+        from station.ui.admin import AdminScreen
+        self.svc.check_out(self.svc.user_by_badge("1002")["id"],
+                           [CartLine(3, free_text="zip ties")])
+        self.login("1001")
+        self.app.show(AdminScreen)
+        self.app.screen.tabs[0].new_item()
+        text = self.app.dialogs[0].winfo_children()[1].cget("text")
+        self.assertNotIn("starts with the 3", text)
+        self.assertIn("starts at -3", text)
+
     def test_check_in_label(self):
         self.login("1002")
         self.assertEqual(self.app.screen.in_btn.cget("text"), "Check In\nreturn or add items")

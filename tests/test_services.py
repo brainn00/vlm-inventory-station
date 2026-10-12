@@ -587,6 +587,40 @@ class TrayOnOtherLinesTest(ServiceTestCase):
         c.close()
         self.assertIn("tray_number", cols)
 
+    def test_create_from_review_rejects_bad_tray(self):
+        r = self.svc.check_in(self.op, [CartLine(6, free_text="water bottles")])
+        n = len(self.svc.list_items(include_inactive=True))
+        for bad in (0, -2, "four"):
+            with self.assertRaises(ValidationError):
+                self.svc.create_item_from_review(
+                    r.transaction_ids[0], name="Water bottles", kind="consumable", tray_number=bad)
+        self.assertEqual(len(self.svc.list_items(include_inactive=True)), n)
+        self.assertEqual(len(self.svc.review_queue()), 1)
+
+    def test_items_reject_bad_tray(self):
+        heat = self.item("Heat gun")["id"]
+        with self.assertRaises(ValidationError):
+            self.svc.create_item("Hex key set", "returnable", tray_number=0)
+        with self.assertRaises(ValidationError):
+            self.svc.update_item(heat, tray_number=-1)
+        self.svc.update_item(heat, tray_number=None)
+        self.assertIsNone(self.item("Heat gun")["tray_number"])
+
+    def test_undo_row_keeps_tray(self):
+        r = self.svc.check_in(self.op, [CartLine(6, free_text="water bottles", tray_number=4)])
+        self.svc.undo(r.batch_id, self.op)
+        row = self.conn.execute("SELECT tray_number FROM transactions WHERE reverses_id = ?",
+                                (r.transaction_ids[0],)).fetchone()
+        self.assertEqual(row["tray_number"], 4)
+
+    def test_export_csv_includes_line_tray(self):
+        self.svc.check_in(self.op, [CartLine(6, free_text="water bottles", tray_number=4)])
+        with tempfile.TemporaryDirectory() as d:
+            paths = self.svc.export_csv(d)
+            with open(paths["transactions"], newline="", encoding="utf-8") as f:
+                txns = list(csv.DictReader(f))
+        self.assertEqual(txns[-1]["tray"], "4")
+
 
 class OtherLineTrendTest(ServiceTestCase):
     def test_counts_this_week_and_last_week(self):
