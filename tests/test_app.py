@@ -67,7 +67,20 @@ class AppCommandTest(unittest.TestCase):
 
     def test_log_file_written(self):
         self.run_app("--seed")
-        self.assertTrue((self.dir / "logs" / "station.log").exists())
+        # Commands log to their own file so they never collide with the station's log.
+        self.assertTrue((self.dir / "logs" / "commands.log").exists())
+        self.assertFalse((self.dir / "logs" / "station.log").exists())
+
+    def test_add_admin_on_empty_database(self):
+        from unittest import mock
+        with mock.patch("getpass.getpass", return_value=" 5005 "):
+            code, out = self.run_app("--add-admin", "First Admin")
+        self.assertEqual(code, 0)
+        self.assertIn("Enrolled First Admin as admin", out)
+        self.assertNotIn("5005", out)
+        with mock.patch("getpass.getpass", return_value="5005"):
+            code, _ = self.run_app("--add-admin", "Someone Else")
+        self.assertEqual(code, 1)
 
     def test_config_loads_values(self):
         s = config.load(self.ini)

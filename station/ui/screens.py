@@ -3,7 +3,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from ..services import CHECK_IN, CHECK_OUT, CartLine
+from ..services import CHECK_IN, CHECK_OUT, BusyError, CartLine, ValidationError
 from .core import COLORS
 from .widgets import Screen, SearchBox, Table, form_dialog
 
@@ -263,6 +263,8 @@ class CartScreen(Screen):
             text, qty = values["text"], values["qty"]
             if not text:
                 return "Describe the item, for example \"blue painter's tape\"."
+            if self.svc.is_badge(text):
+                return "That looks like a badge number. Describe the item in words."
             if not qty or qty < 1:
                 return "How many must be 1 or more."
             self.cart.append({"item": None, "free_text": text, "qty": qty})
@@ -399,10 +401,12 @@ class ConfirmScreen(Screen):
         self.done_btn = ttk.Button(row, text="Done", style="BigGood.TButton",
                                    command=lambda: app.logout())
         self.done_btn.pack(side="left", padx=16)
-        self._tick()
 
     def on_show(self):
         self.done_btn.focus_set()
+        # Start here, not in __init__: a logout from inside __init__ would
+        # run before app.show() finished and leave this screen behind.
+        self._tick()
 
     def _tick(self):
         if self.remaining <= 0:
@@ -417,12 +421,14 @@ class ConfirmScreen(Screen):
         if self._job:
             self.after_cancel(self._job)
             self._job = None
-        ok, _ = self.app.call(self.svc.undo, self.receipt.batch_id, self.app.user["id"])
-        if ok:
-            self.app.show(HomeScreen)
-            self.app.alert("Undone. Nothing from that save counts now.")
-        else:
-            self.app.logout()
+        try:
+            self.svc.undo(self.receipt.batch_id, self.app.user["id"])
+            message, kind = "Undone. Nothing from that save counts now.", "info"
+        except (ValidationError, BusyError) as e:
+            message, kind = f"Undo did not work: {e}", "error"
+        # Show Home first: switching screens closes any open popup.
+        self.app.show(HomeScreen)
+        self.app.alert(message, kind=kind)
 
     def destroy(self):
         if self._job:

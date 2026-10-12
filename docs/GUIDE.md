@@ -99,6 +99,9 @@ Tools you have out are listed at the top. Tick what you are returning. To
 return something else (for example unused gloves), search for it like a check
 out.
 
+Returning a tool for a coworker? Search for it and check it in. It comes off
+your own name first, then off whoever has had it longest, so their name clears.
+
 ### Undo
 
 ![Confirmation](screenshots/06-confirm-undo.png)
@@ -113,6 +116,9 @@ Undo never erases anything. It adds a record that reverses your save.
 
 After 60 seconds with no tap or key press, the station logs you out. Anything
 not saved is dropped.
+
+If the last person walked away without logging out, just tap your badge. The
+station logs them out and logs you in. Their unsaved cart is dropped.
 
 ### Text too small?
 
@@ -213,8 +219,8 @@ real server names and addresses never get committed.
 | | `smtp_port` | `25` | Relay port |
 | | `from_addr` | blank | Sender address |
 | | `to_addrs` | blank | Recipients, separated by `;` |
-| `[station]` | `idle_timeout_seconds` | `60` | Auto logout |
-| | `undo_seconds` | `10` | Undo window |
+| `[station]` | `idle_timeout_seconds` | `60` | Auto logout (minimum 15) |
+| | `undo_seconds` | `10` | Undo window (minimum 3) |
 | | `fullscreen` | `no` | `yes` on the kiosk PC |
 | | `font_size` | `14` | Starting text size (10 to 24) |
 
@@ -245,7 +251,13 @@ approvals.
 
    All lines should say `OK`. Email says `WARN` until it is set up. That is fine.
 
-4. Run `python app.py`. Enroll the real admins first, then deactivate the two test users. Or start with an empty database (do not run `--seed` on the real PC).
+4. Do **not** run `--seed` on the real PC. Start with an empty database and enroll the first admin from the command line:
+
+   ```
+   python app.py --add-admin "Your Name"
+   ```
+
+   Tap your badge when asked (the number stays hidden) and press Enter. Then run `python app.py`, log in, and enroll everyone else from Admin > Users. (`--seed` refuses to run on a database that already has items or users, so demo badges never land in real data.)
 
 ### 5.3 Start at logon, restart on crash, back up nightly
 
@@ -289,7 +301,7 @@ Security how badge numbers must be stored before go-live.
 
 - **Backups**: `backups/station-YYYYMMDD-HHMMSS.db`. Each one is a full, working copy of the database. The newest 14 are kept. To restore, close the station, copy a backup over `data/station.db`, and start the station.
 - **Exports**: CSV files for Excel, from Admin > System > Export CSV or `python app.py --export exports`.
-- **Logs**: `logs/station.log`. The file rolls over at 1 MB and keeps 5 old files. Logins, saves, undos, reviews, item and user changes, and errors all go here. `logs/watchdog.log` lists crashes and restarts. `logs/backup.log` lists nightly backups.
+- **Logs**: `logs/station.log`. The file rolls over at 1 MB and keeps 5 old files. Logins, saves, undos, reviews, item and user changes, and errors all go here. Commands such as `--backup` write to `logs/commands.log` instead, so the nightly backup never fights the station over one file. `logs/watchdog.log` lists crashes and restarts. `logs/backup.log` holds the backup command's printed output.
 
 Low-stock emails go out on a background thread, so a slow mail server never
 freezes the screen. If the email fails, the save still counts and the error goes
@@ -307,6 +319,7 @@ to the log.
 | Badge tap does nothing | Click the badge box once and tap again. Test the reader in Notepad (5.5). |
 | Badge not recognized | The user is not enrolled, or was deactivated. Admin > Users. |
 | Count looks wrong | Someone took items without saving, or typed them under Other and review is pending. Use Admin > Items > Count to fix it. The old value is kept in the record. |
+| Nobody can log in as admin | Run `python app.py --add-admin "Name"` and tap a badge. |
 | No low-stock email | Run `python app.py --check`. Check `[email]` in config.ini and `logs/station.log`. The relay may need IT to allow the PC. |
 | "Something went wrong and was logged" | A bug. The station went back to the badge screen. Send the end of `logs/station.log` to whoever maintains the app. |
 | "Still saving the last action" | A save was already running. Tap Save again. |
@@ -330,7 +343,7 @@ Database (station/db.py)     one SQLite file, schema, triggers
 
 Each layer talks only to the one below. Screens never write SQL.
 
-Why: the rules live in one place, so they are easy to test (90 tests run in
+Why: the rules live in one place, so they are easy to test (111 tests run in
 seconds with no window and no real database). A new front end, such as a web
 page for supervisors, could reuse the services without touching the rules.
 
@@ -338,7 +351,8 @@ page for supervisors, could reuse the services without touching the rules.
 
 `db.py` creates four tables: `users`, `items`, `transactions`, `trays`.
 
-- `transactions` is the full history. **Triggers** in the database refuse any DELETE and any UPDATE except one: the review step linking a free-text line to an item. So even a bug in the app cannot rewrite history.
+- `transactions` is the full history. **Triggers** in the database refuse any DELETE, any INSERT that would overwrite an existing row, and any UPDATE except one: the review step taking a queued free-text line out of the queue (and linking it to an item). So even a bug in the app cannot rewrite history. Triggers are recreated on every start, so older databases get the current rules.
+- A badge number can never be saved as free text. If a badge is tapped into the wrong box, the station switches users instead (or refuses the line).
 - Badge numbers are `UNIQUE`, so two people can never share one.
 - Counts on `items` are a running total. History is the source of truth; Count fixes the total when reality and records differ.
 
@@ -354,6 +368,12 @@ page for supervisors, could reuse the services without touching the rules.
 
 `undo()` writes an opposite record for each line, linked with `reverses_id`.
 The original stays. That is what makes the history trustworthy.
+
+### Who has a tool
+
+"Who has what" is worked out by replaying the history in order. A check in
+comes off the returner's own hold first, then off whoever has held the item
+longest. An undone save and its undo cancel out.
 
 ### Low stock fires on the crossing
 

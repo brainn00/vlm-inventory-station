@@ -35,8 +35,10 @@ USERS = [
 
 
 def load(conn):
-    """Insert demo data into an empty database. Returns False if data exists."""
-    if conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]:
+    """Insert demo data into an empty database. Returns False if any items
+    or users exist, so demo badges never land in a real database."""
+    if (conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+            or conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]):
         return False
     conn.execute("BEGIN")
     conn.executemany("INSERT OR IGNORE INTO trays VALUES (?, ?)", TRAYS)

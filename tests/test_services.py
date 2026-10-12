@@ -397,3 +397,128 @@ class OperationsTest(ServiceTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFindingsTest(ServiceTestCase):
+    """Regression tests for the independent code review."""
+
+    def drill(self):
+        return self.item("Drill, cordless 20V")["id"]
+
+    def test_returning_someone_elses_tool_clears_their_hold(self):
+        self.svc.check_out(self.op, [CartLine(1, self.drill())])
+        self.svc.check_in(self.admin, [CartLine(1, self.drill())])
+        self.assertEqual(self.svc.items_out(self.op), [])
+        self.assertEqual(self.svc.items_out(self.admin), [])
+        self.assertEqual(self.svc.who_has(self.drill()), [])
+        self.assertEqual(self.svc.all_items_out(), [])
+
+    def test_undo_of_return_for_someone_else_restores_hold(self):
+        self.svc.check_out(self.op, [CartLine(1, self.drill())])
+        r = self.svc.check_in(self.admin, [CartLine(1, self.drill())])
+        self.svc.undo(r.batch_id, self.admin)
+        self.assertEqual([(w["name"], w["out_qty"]) for w in self.svc.who_has(self.drill())],
+                         [("Test Operator", 1)])
+
+    def test_own_return_comes_off_own_hold_first(self):
+        self.svc.check_out(self.op, [CartLine(1, self.drill())])
+        self.svc.check_out(self.admin, [CartLine(1, self.drill())])
+        self.svc.check_in(self.admin, [CartLine(1, self.drill())])
+        self.assertEqual([w["name"] for w in self.svc.who_has(self.drill())], ["Test Operator"])
+
+    def test_who_has_ignores_consumables(self):
+        gloves = self.item("Nitrile gloves, size L (box)")["id"]
+        self.svc.check_out(self.op, [CartLine(1, gloves)])
+        self.assertEqual(self.svc.who_has(gloves), [])
+
+    def test_badge_number_rejected_as_free_text(self):
+        with self.assertRaises(ValidationError):
+            self.svc.check_out(self.op, [CartLine(1, free_text=" 1001 ")])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0], 0)
+
+    def test_locked_database_becomes_busy_error(self):
+        import sqlite3 as s3
+        import tempfile
+        from pathlib import Path
+        d = tempfile.mkdtemp()
+        path = Path(d) / "t.db"
+        a = db.connect(path)
+        seed.load(a)
+        b = s3.connect(str(path), isolation_level=None)
+        a.execute("PRAGMA busy_timeout = 50")
+        svc = InventoryService(a)
+        b.execute("BEGIN IMMEDIATE")
+        try:
+            with self.assertRaises(BusyError):
+                svc.check_out(1, [CartLine(1, 1)])
+        finally:
+            b.execute("ROLLBACK")
+            b.close()
+        svc.check_out(1, [CartLine(1, 1)])     # works again, no stuck transaction
+        a.close()
+
+    def test_failed_commit_leaves_no_open_transaction(self):
+        class Boom(Exception):
+            pass
+        heat = self.item("Heat gun")["id"]
+
+        original = self.svc._apply
+
+        def broken(item_id, delta):
+            original(item_id, delta)
+            self.conn.execute("ROLLBACK")      # SQLite rolled back on its own
+            raise Boom()
+
+        self.svc._apply = broken
+        with self.assertRaises(Boom):
+            self.svc.check_out(self.op, [CartLine(1, heat)])
+        self.svc._apply = original
+        self.assertFalse(self.conn.in_transaction)
+        self.svc.check_out(self.op, [CartLine(1, heat)])
+        self.assertEqual(self.qty("Heat gun"), 1)
+
+
+class TriggerHolesTest(ServiceTestCase):
+    def setUp(self):
+        super().setUp()
+        r = self.svc.check_out(self.op, [CartLine(qty=1, free_text="mystery")])
+        self.tid = r.transaction_ids[0]
+
+    def test_insert_or_replace_blocked(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO transactions (id, batch_id, user_id, free_text, action, qty)"
+                " VALUES (?, 'x', ?, 'forged', 'check_in', 99)", (self.tid, self.op))
+
+    def test_renumber_blocked(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("UPDATE transactions SET id = 999 WHERE id = ?", (self.tid,))
+
+    def test_requeue_blocked(self):
+        self.svc.dismiss_review(self.tid)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("UPDATE transactions SET needs_review = 1 WHERE id = ?", (self.tid,))
+
+    def test_undo_row_cannot_be_linked(self):
+        r = self.svc.check_out(self.op, [CartLine(qty=1, free_text="other")])
+        self.svc.undo(r.batch_id, self.op)
+        undo_id = self.conn.execute("SELECT id FROM transactions WHERE reverses_id = ?",
+                                    (r.transaction_ids[0],)).fetchone()[0]
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("UPDATE transactions SET item_id = 1 WHERE id = ?", (undo_id,))
+
+    def test_review_paths_still_work(self):
+        self.svc.resolve_review(self.tid, self.item("Flux pen")["id"])
+        self.assertEqual(self.svc.review_queue(), [])
+
+    def test_old_database_gets_new_triggers(self):
+        import tempfile
+        from pathlib import Path
+        path = Path(tempfile.mkdtemp()) / "old.db"
+        c = db.connect(path)
+        c.execute("DROP TRIGGER txn_no_replace")
+        c.close()
+        c = db.connect(path)
+        names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+        c.close()
+        self.assertIn("txn_no_replace", names)

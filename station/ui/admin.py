@@ -489,6 +489,11 @@ class HistoryTab(Tab):
 
 # ------------------------------------------------------------------ system
 
+class _NoEmailCheck:
+    def check(self):
+        return True, "skipped"
+
+
 class SystemTab(Tab):
     title = "System"
 
@@ -514,9 +519,29 @@ class SystemTab(Tab):
         ttk.Button(row, text="Exit app", style="Danger.TButton", command=self.exit_app).pack(side="left", padx=(24, 0))
 
     def check(self):
-        results = self_check(self.app.settings, self.svc.conn, self.svc.notifier)
-        text = "\n".join(f"{'OK  ' if ok else 'FAIL'}  {name}: {detail}" for name, ok, detail in results)
-        self.app.alert(text, title="Self-check")
+        """Run the self-check. The email test can take 10 s, so it runs on a
+        worker thread and the screen stays responsive."""
+        import threading
+        results = [r for r in self_check(self.app.settings, self.svc.conn, _NoEmailCheck())
+                   if r[0] != "email"]
+        box = {}
+        worker = threading.Thread(target=lambda: box.update(email=self.svc.notifier.check()), daemon=True)
+        worker.start()
+        self.app.alert("Checking email...", title="Self-check")
+
+        def finish():
+            if not self.winfo_exists():
+                return
+            if worker.is_alive():
+                self.after(200, finish)
+                return
+            ok, detail = box.get("email", (False, "check failed"))
+            lines = results + [("email", ok, detail)]
+            self.app.close_dialogs()
+            self.app.alert("\n".join(f"{'OK  ' if o else 'FAIL'}  {n}: {d}" for n, o, d in lines),
+                           title="Self-check")
+
+        self.after(200, finish)
 
     def backup(self):
         s = self.app.settings

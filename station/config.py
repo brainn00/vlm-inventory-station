@@ -66,4 +66,9 @@ def load(path=None):
         s.undo_seconds = sec.getint("undo_seconds", s.undo_seconds)
         s.fullscreen = sec.getboolean("fullscreen", s.fullscreen)
         s.font_size = sec.getint("font_size", s.font_size)
+    # Guard against settings that would break the kiosk. 0 seconds of Undo
+    # or idle time would log people out before they could act.
+    s.undo_seconds = max(3, s.undo_seconds)
+    s.idle_timeout_seconds = max(15, s.idle_timeout_seconds)
+    s.backup_keep = max(1, s.backup_keep)
     return s

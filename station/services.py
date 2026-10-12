@@ -61,20 +61,41 @@ class InventoryService:
 
     @contextmanager
     def _write(self):
-        """Run one save. Reject (do not queue) a second save that starts
-        while this one runs. A queued save that fires late is worse than
-        asking the user to tap again."""
+        """Run one save inside one database transaction.
+
+        Reject (do not queue) a save that cannot start right away. A queued
+        save that fires late is worse than asking the user to tap again.
+        The lock guards against a second thread. The screens all run on one
+        thread, so they also disable Save while a save runs.
+
+        If anything fails, including COMMIT, the transaction is rolled back,
+        so the connection is never left inside a half-finished transaction.
+        """
         if not self._lock.acquire(blocking=False):
             raise BusyError("Still saving the last action. Try again.")
         try:
-            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                # Another program holds the write lock (backup, DB browser).
+                log.warning("Database busy: %s", e)
+                raise BusyError("The database is busy. Wait a moment and try again.") from None
+            committed = False
             try:
                 yield self.conn
-            except BaseException:
-                self.conn.execute("ROLLBACK")
-                raise
-            else:
                 self.conn.execute("COMMIT")
+                committed = True
+            except sqlite3.OperationalError as e:
+                if "locked" in str(e) or "busy" in str(e):
+                    log.warning("Database busy during save: %s", e)
+                    raise BusyError("The database is busy. Wait a moment and try again.") from None
+                raise
+            finally:
+                if not committed and self.conn.in_transaction:
+                    try:
+                        self.conn.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        log.exception("Rollback failed")
         finally:
             self._lock.release()
 
@@ -118,6 +139,15 @@ class InventoryService:
         return self.conn.execute(
             "SELECT * FROM users WHERE badge_id = ? AND active = 1", (badge_id,)
         ).fetchone()
+
+    def is_badge(self, text):
+        """True if text is an enrolled badge number (active or not)."""
+        text = (text or "").strip()
+        if not text:
+            return False
+        return self.conn.execute(
+            "SELECT 1 FROM users WHERE badge_id = ?", (text,)
+        ).fetchone() is not None
 
     def enroll_user(self, badge_id, name, email="", role="operator"):
         badge_id, name = (badge_id or "").strip(), (name or "").strip()
@@ -299,6 +329,10 @@ class InventoryService:
                 raise ValidationError("Quantities must be positive.")
             if line.item_id is None and not (line.free_text or "").strip():
                 raise ValidationError("Each line needs an item or a description.")
+            if line.item_id is None and self.is_badge(line.free_text):
+                # A badge tapped into the wrong box. History is permanent, so
+                # a badge number must never be saved there.
+                raise ValidationError("That looks like a badge number. Describe the item in words.")
         receipt = Receipt(batch_id=uuid.uuid4().hex)
         sign = -1 if action == CHECK_OUT else 1
         with self._write() as c:
@@ -348,47 +382,82 @@ class InventoryService:
         self._invalidate()
         log.info("User %s undid batch %s", user_id, batch_id)
 
+    def _holdings(self):
+        """Who holds each returnable right now.
+
+        Replays the history in order. A check out adds to the person's hold.
+        A check in comes off the returner's own hold first, then off whoever
+        has held the item longest, so returning a coworker's drill clears
+        their name. A save that was undone and its undo cancel out and are
+        skipped.
+
+        Returns {item_id: {user_id: [qty, last_activity]}} with users in the
+        order they took the item.
+        """
+        rows = self.conn.execute(
+            """
+            SELECT t.item_id, t.user_id, t.action, t.qty, t.created_at
+            FROM transactions t JOIN items i ON i.id = t.item_id
+            WHERE i.kind = 'returnable' AND t.action IN ('check_out', 'check_in')
+              AND t.reverses_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+            ORDER BY t.id
+            """
+        ).fetchall()
+        held = {}
+        for r in rows:
+            item = held.setdefault(r["item_id"], {})
+            if r["action"] == CHECK_OUT:
+                entry = item.setdefault(r["user_id"], [0, r["created_at"]])
+                entry[0] += r["qty"]
+                entry[1] = r["created_at"]
+                continue
+            left = r["qty"]
+            order = ([r["user_id"]] if r["user_id"] in item else []) +                 [u for u in item if u != r["user_id"]]
+            for u in order:
+                take = min(left, item[u][0])
+                item[u][0] -= take
+                left -= take
+                if item[u][0] == 0:
+                    del item[u]
+                if not left:
+                    break
+        return held
+
+    def _users_by_id(self):
+        return {u["id"]: u for u in self.conn.execute("SELECT * FROM users")}
+
     def items_out(self, user_id):
         """Returnable catalog items this user has out right now."""
-        return self.conn.execute(
-            """
-            SELECT i.*, SUM(CASE t.action WHEN 'check_out' THEN t.qty
-                                          WHEN 'check_in'  THEN -t.qty END) AS out_qty
-            FROM transactions t JOIN items i ON i.id = t.item_id
-            WHERE t.user_id = ? AND i.kind = 'returnable' AND t.action IN ('check_out', 'check_in')
-            GROUP BY i.id HAVING out_qty > 0 ORDER BY i.name
-            """,
-            (user_id,),
-        ).fetchall()
+        held = self._holdings()
+        items = {i["id"]: i for i in self.list_items(include_inactive=True)}
+        out = []
+        for item_id, holders in held.items():
+            if user_id in holders:
+                row = dict(items[item_id])
+                row["out_qty"] = holders[user_id][0]
+                out.append(row)
+        return sorted(out, key=lambda r: r["name"].lower())
 
     def all_items_out(self):
         """Every returnable out right now, with who has it."""
-        return self.conn.execute(
-            """
-            SELECT u.name AS user_name, i.name AS item_name, i.tray_number,
-                   SUM(CASE t.action WHEN 'check_out' THEN t.qty
-                                     WHEN 'check_in'  THEN -t.qty END) AS out_qty,
-                   MAX(t.created_at) AS last_activity
-            FROM transactions t
-            JOIN items i ON i.id = t.item_id
-            JOIN users u ON u.id = t.user_id
-            WHERE i.kind = 'returnable' AND t.action IN ('check_out', 'check_in')
-            GROUP BY u.id, i.id HAVING out_qty > 0 ORDER BY u.name, i.name
-            """
-        ).fetchall()
+        held = self._holdings()
+        items = {i["id"]: i for i in self.list_items(include_inactive=True)}
+        users = self._users_by_id()
+        out = []
+        for item_id, holders in held.items():
+            for user_id, (qty, last) in holders.items():
+                out.append({"user_name": users[user_id]["name"], "item_name": items[item_id]["name"],
+                            "tray_number": items[item_id]["tray_number"], "out_qty": qty,
+                            "last_activity": last})
+        return sorted(out, key=lambda r: (r["user_name"].lower(), r["item_name"].lower()))
 
     def who_has(self, item_id):
         """Users holding a returnable item, with how many each."""
-        return self.conn.execute(
-            """
-            SELECT u.name, SUM(CASE t.action WHEN 'check_out' THEN t.qty
-                                             WHEN 'check_in'  THEN -t.qty END) AS out_qty
-            FROM transactions t JOIN users u ON u.id = t.user_id
-            WHERE t.item_id = ? AND t.action IN ('check_out', 'check_in')
-            GROUP BY u.id HAVING out_qty > 0 ORDER BY u.name
-            """,
-            (item_id,),
-        ).fetchall()
+        users = self._users_by_id()
+        holders = self._holdings().get(item_id, {})
+        out = [{"name": users[u]["name"], "out_qty": q} for u, (q, _) in holders.items()]
+        return sorted(out, key=lambda r: r["name"].lower())
 
     # ----------------------------------------------------------- review queue
 

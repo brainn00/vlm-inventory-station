@@ -86,8 +86,15 @@ class SearchBox(ttk.Frame):
             lbl_style = "Muted.TLabel"
             ttk.Label(self, text=hint, style=lbl_style).pack(anchor="w", pady=(2, 0))
         self.var.trace_add("write", lambda *a: on_change(self.var.get()))
+        self.entry.bind("<Return>", lambda e: self._enter(app, on_enter))
+
+    def _enter(self, app, on_enter):
+        # A badge tapped into the search box switches users instead of searching.
+        if app.try_badge_switch(self.get()):
+            return "break"
         if on_enter:
-            self.entry.bind("<Return>", lambda e: on_enter())
+            on_enter()
+        return None
 
     def get(self):
         return self.var.get()

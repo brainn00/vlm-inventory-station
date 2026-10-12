@@ -12,7 +12,7 @@ itself, so a bug in the app cannot break them:
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -65,16 +65,39 @@ CREATE INDEX IF NOT EXISTS ix_txn_item   ON transactions (item_id);
 CREATE INDEX IF NOT EXISTS ix_txn_batch  ON transactions (batch_id);
 CREATE INDEX IF NOT EXISTS ix_txn_review ON transactions (needs_review);
 
-CREATE TRIGGER IF NOT EXISTS txn_no_delete
+"""
+
+# Triggers are dropped and recreated on every start, so a database made by an
+# older version always gets the current rules.
+TRIGGERS = """
+DROP TRIGGER IF EXISTS txn_no_delete;
+DROP TRIGGER IF EXISTS txn_no_replace;
+DROP TRIGGER IF EXISTS txn_review_only_update;
+
+CREATE TRIGGER txn_no_delete
 BEFORE DELETE ON transactions
 BEGIN
     SELECT RAISE(ABORT, 'transactions are append-only');
 END;
 
-CREATE TRIGGER IF NOT EXISTS txn_review_only_update
+-- INSERT OR REPLACE would overwrite a row without firing the delete trigger.
+CREATE TRIGGER txn_no_replace
+BEFORE INSERT ON transactions
+WHEN NEW.id IS NOT NULL AND EXISTS (SELECT 1 FROM transactions WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'transactions are append-only');
+END;
+
+-- The only allowed change: the review step takes a queued free-text line out
+-- of the queue, and may link it to an item. Nothing else may change.
+CREATE TRIGGER txn_review_only_update
 BEFORE UPDATE ON transactions
 WHEN NOT (
-        OLD.item_id IS NULL
+        OLD.needs_review = 1
+    AND NEW.needs_review = 0
+    AND OLD.item_id     IS NULL
+    AND OLD.reverses_id IS NULL
+    AND NEW.id          =  OLD.id
     AND NEW.created_at  =  OLD.created_at
     AND NEW.batch_id    =  OLD.batch_id
     AND NEW.user_id     =  OLD.user_id
@@ -105,5 +128,6 @@ def connect(path):
     if str(path) != ":memory:":
         conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript(SCHEMA)
+    conn.executescript(TRIGGERS)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return conn

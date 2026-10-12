@@ -242,5 +242,83 @@ class AdminFlowTest(UITestCase):
         self.assertIn("name is required", dialog.error.cget("text").lower())
 
 
+class ReviewFindingsUITest(UITestCase):
+    """Regression tests for the independent code review."""
+
+    def test_badge_tapped_into_search_switches_user(self):
+        from station.ui.screens import CartScreen
+        self.login("1002")
+        self.app.show(CartScreen, mode="check_out")
+        cart = self.app.screen
+        cart.search.var.set("1001")
+        cart.search._enter(self.app, cart.add_top_result)
+        self.pump()
+        self.assertEqual(self.app.user["name"], "Test Admin")
+        self.assertEqual(self.screen_name(), "HomeScreen")
+        self.assertEqual(self.svc.review_queue(), [])
+
+    def test_badge_tap_on_home_screen_switches_user(self):
+        self.login("1002")
+        home = self.app.screen
+        for ch in "1001":
+            self.app._badge_keys(type("E", (), {"widget": home, "keysym": ch, "char": ch})())
+        self.app._badge_keys(type("E", (), {"widget": home, "keysym": "Return", "char": ""})())
+        self.pump()
+        self.assertEqual(self.app.user["name"], "Test Admin")
+
+    def test_same_badge_again_keeps_session(self):
+        from station.ui.screens import CartScreen
+        self.login("1002")
+        self.app.show(CartScreen, mode="check_out")
+        cart = self.app.screen
+        cart.search.var.set("1002")
+        cart.search._enter(self.app, cart.add_top_result)
+        self.assertIs(self.app.screen, cart)
+
+    def test_badge_rejected_in_other_dialog(self):
+        from station.ui.screens import CartScreen
+        self.login("1002")
+        self.app.show(CartScreen, mode="check_out")
+        self.app.screen.add_other(prefill="1001")
+        dialog = self.app.dialogs[0]
+        dialog.buttons[0].invoke()
+        self.assertIn("badge", dialog.error.cget("text"))
+        self.assertEqual(self.app.screen.cart, [])
+
+    def test_confirm_screen_countdown_starts_after_show(self):
+        from station.services import CartLine
+        from station.ui.screens import ConfirmScreen
+        self.login("1002")
+        op = self.app.user["id"]
+        r = self.svc.check_out(op, [CartLine(1, 1)])
+        self.app.settings.undo_seconds = 0
+        self.app.show(ConfirmScreen, receipt=r, cart=[], mode="check_out")
+        self.pump()
+        self.assertEqual(self.screen_name(), "IdleScreen")
+        self.assertEqual(len(self.app.body.winfo_children()), 1)
+
+    def test_undo_failure_message_stays_visible(self):
+        from station.services import CartLine
+        from station.ui.screens import ConfirmScreen
+        self.login("1002")
+        r = self.svc.check_out(self.app.user["id"], [CartLine(1, 1)])
+        self.app.show(ConfirmScreen, receipt=r, cart=[], mode="check_out")
+        self.svc.undo(r.batch_id, self.app.user["id"])     # undone elsewhere first
+        self.app.screen.undo()
+        self.assertEqual(self.screen_name(), "HomeScreen")
+        self.assertEqual(len(self.app.dialogs), 1)
+
+
+class ConfigGuardTest(unittest.TestCase):
+    def test_minimums(self):
+        import tempfile
+        from pathlib import Path
+        from station import config
+        path = Path(tempfile.mkdtemp()) / "c.ini"
+        path.write_text("[station]\nundo_seconds = 0\nidle_timeout_seconds = 1\n", encoding="utf-8")
+        s = config.load(path)
+        self.assertEqual((s.undo_seconds, s.idle_timeout_seconds), (3, 15))
+
+
 if __name__ == "__main__":
     unittest.main()

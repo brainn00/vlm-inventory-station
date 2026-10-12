@@ -49,6 +49,8 @@ class StationApp:
         self.screen = None
         self.dialogs = []
         self._idle_job = None
+        self._keys = ""
+        self._last_key = 0.0
         self.font_size = max(MIN_FONT, min(MAX_FONT, settings.font_size))
 
         root.title("VLM Inventory Station")
@@ -76,6 +78,7 @@ class StationApp:
 
         # Any key or tap counts as activity and restarts the idle timer.
         root.bind_all("<Key>", self.touch, add="+")
+        root.bind_all("<Key>", self._badge_keys, add="+")
         root.bind_all("<Button>", self.touch, add="+")
         self._tick_clock()
 
@@ -92,7 +95,8 @@ class StationApp:
         self.fonts["title"].configure(size=s + 10)
         self.fonts["huge"].configure(size=s + 20)
         for name in ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont"):
-            tkfont.nametofont(name, root=self.root).configure(family="Segoe UI", size=s)
+            # Font(name=..., exists=True) works on Python 3.9. nametofont(root=...) needs 3.10.
+            tkfont.Font(root=self.root, name=name, exists=True).configure(family="Segoe UI", size=s)
 
         st, c = self.style, COLORS
         row = self.fonts["body"].metrics("linespace") + 12
@@ -190,6 +194,43 @@ class StationApp:
         self.user = None
         from .screens import IdleScreen
         self.show(IdleScreen, message=message)
+
+    def try_badge_switch(self, text):
+        """If text is an enrolled badge, switch to that user and return True.
+
+        A badge reader types into whatever has focus. If someone taps while
+        the last person's session is still open, this logs the last person
+        out and the new person in, and the digits never stay on screen.
+        """
+        text = (text or "").strip()
+        if not text:
+            return False
+        user = self.svc.user_by_badge(text)
+        if user is None:
+            return False
+        if self.user is None or user["id"] != self.user["id"]:
+            if self.user is not None:
+                log.info("Badge tap by another user; switching sessions")
+                self.user = None
+            self.login(user)
+        return True
+
+    def _badge_keys(self, event):
+        """Catch badge taps on screens where no text box has focus."""
+        cls = event.widget.winfo_class() if hasattr(event.widget, "winfo_class") else ""
+        if cls in ("Entry", "TEntry", "TCombobox"):
+            self._keys = ""
+            return
+        now = time.monotonic()
+        if now - self._last_key > 1.0:
+            self._keys = ""
+        self._last_key = now
+        if event.keysym in ("Return", "KP_Enter"):
+            keys, self._keys = self._keys, ""
+            if keys and not self.dialogs:
+                self.try_badge_switch(keys)
+        elif event.char and event.char.isprintable():
+            self._keys += event.char
 
     def refresh_user(self):
         """Reload the logged-in user, for example after an admin edits them."""
