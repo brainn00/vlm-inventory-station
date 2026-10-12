@@ -230,16 +230,20 @@ class CartScreen(Screen):
     # ------------------------------------------------------------- my usual
 
     @staticmethod
-    def _usual_text(item):
-        """Button text: the name cut to 22 characters, then the tray."""
+    def _usual_text(item, max_chars=USUAL_NAME_MAX):
+        """Button text: the name cut to fit, then the tray."""
         name = item["name"]
-        if len(name) > USUAL_NAME_MAX:
-            name = name[:USUAL_NAME_MAX - 1].rstrip() + "…"
+        if len(name) > max_chars:
+            name = name[:max_chars - 1].rstrip() + "\u2026"
         tray = tray_label(item)
         return f"{name}\ntray {tray}" if tray else name
 
     def _build_usual_row(self, app):
-        """Buttons for the items this user takes most. Hidden when there are none."""
+        """Buttons for the items this user takes most. Hidden when there are none.
+
+        The buttons share the row width equally, and names are cut to fit
+        that width, so six long names never push a button off the screen.
+        """
         items = self.svc.frequent_items(app.user["id"])
         self.usual_buttons = []
         if not items:
@@ -247,11 +251,18 @@ class CartScreen(Screen):
         ttk.Style(self).configure("Usual.TButton", padding=(8, 8), font=app.fonts["bold"])
         self.usual_row = ttk.Frame(self)
         self.usual_row.pack(fill="x", pady=(0, 10))
-        ttk.Label(self.usual_row, text="My usual:", style="Big.TLabel").pack(side="left", padx=(0, 12))
-        for item in items:
-            btn = ttk.Button(self.usual_row, text=self._usual_text(item), style="Usual.TButton",
-                             command=lambda it=item: self.add_item(it))
-            btn.pack(side="left", padx=(0, 8))
+        label = ttk.Label(self.usual_row, text="My usual:", style="Big.TLabel")
+        label.grid(row=0, column=0, padx=(0, 12), sticky="w")
+        # The window may not be drawn yet (tests), so fall back to 1280.
+        width = app.root.winfo_width() if app.root.winfo_width() > 200 else 1280
+        free = width - 40 - app.fonts["big"].measure("My usual:") - 12 - 8 * len(items)
+        per_button = free // len(items)
+        max_chars = max(8, min(USUAL_NAME_MAX, per_button // app.fonts["bold"].measure("0") - 2))
+        for col, item in enumerate(items, start=1):
+            btn = ttk.Button(self.usual_row, text=self._usual_text(item, max_chars), style="Usual.TButton",
+                             width=1, command=lambda it=item: self.add_item(it))
+            btn.grid(row=0, column=col, sticky="ew", padx=(0, 8))
+            self.usual_row.columnconfigure(col, weight=1, uniform="usual")
             self.usual_buttons.append(btn)
 
     # --------------------------------------------------------------- search
@@ -329,7 +340,14 @@ class CartScreen(Screen):
             text="Describe it in your own words. An admin will match it to the catalog later.")
 
     def other_suggestions(self, text):
-        """Up to 3 catalog items the Other text may really mean."""
+        """Up to 3 catalog items the Other text may really mean.
+
+        Every typed word matching wins. Otherwise an item must match at least
+        half of the meaningful words: "solder wire" suggests solder, "blue
+        tape" suggests tape, but one hit out of three words shows nothing.
+        Words under 3 letters ("in", "of") are skipped, because they appear
+        inside almost every name.
+        """
         text = text.strip()
         if not text:
             return []
@@ -337,11 +355,11 @@ class CartScreen(Screen):
         found = catalog.search(text, limit=3)
         if found:
             return found
-        # No item has every word. Offer partial matches only when at least two
-        # of the typed words hit, so one common word does not add noise.
-        if len(set(search_words(text))) >= 2:
-            return catalog.search_any(text, limit=3, min_hits=2)
-        return []
+        meaningful = list(dict.fromkeys(w for w in search_words(text) if len(w) >= 3))
+        if not meaningful:
+            return []
+        need = (len(meaningful) + 1) // 2
+        return catalog.search_any(" ".join(meaningful), limit=3, min_hits=need)
 
     def _build_suggestions(self, dialog, body, holders):
         """Add the "Did you mean:" tap targets under the Other fields."""

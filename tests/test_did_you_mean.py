@@ -123,9 +123,21 @@ class OtherSuggestionsTest(UITestCase):
         self.pump()
         self.assertEqual(self.cart.cart[0]["qty"], 1)
 
-    def test_two_words_with_one_match_shows_nothing(self):
+    def test_two_words_with_one_match_suggests(self):
+        # Half the words matching is enough: "solder wire" means solder.
         self.open_other()
-        self.type_text("solder banana")
+        self.type_text("solder wire")
+        self.assertTrue(any("Solder" in b.cget("text") for b in suggestion_buttons(self.dialog)))
+
+    def test_three_words_with_one_match_shows_nothing(self):
+        self.open_other()
+        self.type_text("solder banana grape")
+        self.assertEqual(suggestion_buttons(self.dialog), [])
+
+    def test_short_words_ignored(self):
+        # "in" appears inside many names; it must not count as a match.
+        self.open_other()
+        self.type_text("banana in")
         self.assertEqual(suggestion_buttons(self.dialog), [])
 
     def test_nonsense_shows_nothing(self):

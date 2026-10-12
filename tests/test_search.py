@@ -70,6 +70,12 @@ class CatalogTest(unittest.TestCase):
     def test_search_any_prefers_full_match(self):
         self.assertEqual(ids(self.cat.search_any("drill cordless")), [1])
 
+    def test_search_any_ranks_exact_words_above_typos(self):
+        # "wire" is one typo from "wipe", but "solder" matches exactly.
+        found = ids(self.cat.search_any("solder wire"))
+        self.assertIn(found[0], (2, 3))
+        self.assertEqual(found[-1], 4)
+
     def test_parse_query(self):
         self.assertEqual(parse_query("LED tray:20 cat:tools"), (["led"], 20, "tools"))
 

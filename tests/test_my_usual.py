@@ -90,6 +90,45 @@ class FrequentItemsTest(ServiceTestCase):
         self.assertEqual([i["name"] for i in self.svc.frequent_items(self.admin)], ["Flux pen"])
 
 
+class MyUsualFitTest(unittest.TestCase):
+    def test_six_long_names_fit_at_1280(self):
+        import tkinter as tk
+        from tests.test_ui import make_root
+        from station import db, seed
+        from station.config import Settings
+        from station.services import CartLine, InventoryService
+        from station.ui.core import StationApp
+        from station.ui.screens import CartScreen
+        root = make_root()
+        try:
+            root.deiconify()
+            root.geometry("1280x800+0+0")
+            conn = db.connect(":memory:")
+            seed.load(conn)
+            svc = InventoryService(conn)
+            app = StationApp(root, Settings(), svc)
+            root.update()
+            op = svc.user_by_badge("1002")
+            ids = [r["id"] for r in sorted(svc.list_items(), key=lambda r: -len(r["name"]))[:6]]
+            for i in ids:
+                svc.check_out(op["id"], [CartLine(1, i)])
+            app.login(op)
+            app.show(CartScreen, mode="check_out")
+            root.update()
+            row = app.screen.usual_row
+            self.assertEqual(len(app.screen.usual_buttons), 6)
+            last = app.screen.usual_buttons[-1]
+            right_edge = last.winfo_rootx() + last.winfo_width() - root.winfo_rootx()
+            self.assertLessEqual(right_edge, root.winfo_width())
+            for b in app.screen.usual_buttons:
+                self.assertGreaterEqual(b.winfo_width(), b.winfo_reqwidth() - 2)
+            conn.close()
+        finally:
+            for job in root.tk.splitlist(root.tk.call("after", "info")):
+                root.tk.call("after", "cancel", job)
+            root.destroy()
+
+
 class MyUsualScreenTest(UITestCase):
     def start_cart(self, badge="1002", mode="check_out"):
         from station.ui.screens import CartScreen

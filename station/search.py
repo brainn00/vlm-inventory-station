@@ -154,13 +154,16 @@ class Catalog:
         exact = self.search(query, limit=limit)
         if exact or not terms:
             return exact
+        text_of = {id(item): text for item, text, _ in self.entries}
         scored = {}
         for term in dict.fromkeys(terms):
-            for rank, item in enumerate(self.search(term)):
+            for item in self.search(term):
                 key = id(item)
-                hits, _, _ = scored.get(key, (0, 0, item))
-                scored[key] = (hits + 1, rank, item)
+                hits, exact, _ = scored.get(key, (0, 0, item))
+                # An exact word beats a typo match: "wire" is one letter from
+                # "wipe", but "solder wire" should suggest solder first.
+                scored[key] = (hits + 1, exact + (term in text_of[key]), item)
         kept = [s for s in scored.values() if s[0] >= min_hits]
-        ordered = sorted(kept, key=lambda s: (-s[0], str(s[2].get("name", "")).lower()))
+        ordered = sorted(kept, key=lambda s: (-s[0], -s[1], str(s[2].get("name", "")).lower()))
         found = [s[2] for s in ordered]
         return found[:limit] if limit else found
