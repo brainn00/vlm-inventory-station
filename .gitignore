@@ -1,0 +1,16 @@
+# Site-specific settings and secrets. Copy config.example.ini to config.ini.
+config.ini
+
+# Live data. Never commit real part data, badge numbers, or logs.
+data/
+logs/
+backups/
+exports/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.pyc
+.venv/

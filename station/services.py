@@ -1,0 +1,539 @@
+"""Business rules. The screens call these functions and never write SQL.
+
+Every change runs inside one database transaction opened with BEGIN
+IMMEDIATE. That takes the write lock before any count is read, and counts
+change with `current_qty = current_qty - ?`, so two saves at the same time
+can never overwrite each other.
+"""
+
+import csv
+import logging
+import shutil
+import sqlite3
+import threading
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import List, Optional
+
+from .search import Catalog, words
+
+log = logging.getLogger(__name__)
+
+CHECK_OUT = "check_out"
+CHECK_IN = "check_in"
+COUNT = "count"
+OPPOSITE = {CHECK_OUT: CHECK_IN, CHECK_IN: CHECK_OUT}
+
+
+class BusyError(Exception):
+    """Another save is still running. The caller should ask the user to retry."""
+
+
+class ValidationError(Exception):
+    """The request breaks a rule. The message is safe to show the user."""
+
+
+@dataclass
+class CartLine:
+    qty: int
+    item_id: Optional[int] = None
+    free_text: Optional[str] = None
+
+
+@dataclass
+class Receipt:
+    batch_id: str
+    transaction_ids: List[int] = field(default_factory=list)
+    low_stock: List[dict] = field(default_factory=list)
+
+
+class InventoryService:
+    def __init__(self, conn, notifier=None):
+        self.conn = conn
+        self.notifier = notifier
+        self._lock = threading.Lock()
+        self._catalog = None
+
+    # ---------------------------------------------------------------- plumbing
+
+    @contextmanager
+    def _write(self):
+        """Run one save. Reject (do not queue) a second save that starts
+        while this one runs. A queued save that fires late is worse than
+        asking the user to tap again."""
+        if not self._lock.acquire(blocking=False):
+            raise BusyError("Still saving the last action. Try again.")
+        try:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.conn
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+            else:
+                self.conn.execute("COMMIT")
+        finally:
+            self._lock.release()
+
+    def _item(self, item_id):
+        row = self.conn.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise ValidationError(f"Item {item_id} does not exist.")
+        return row
+
+    def _apply(self, item_id, delta):
+        """Change a count by delta. Return the low-stock row if this change
+        made a consumable cross below its minimum, else None."""
+        before = self._item(item_id)
+        self.conn.execute(
+            "UPDATE items SET current_qty = current_qty + ? WHERE id = ?", (delta, item_id)
+        )
+        after = self._item(item_id)
+        crossed = (
+            after["kind"] == "consumable"
+            and after["min_qty"] > 0
+            and before["current_qty"] >= after["min_qty"] > after["current_qty"]
+        )
+        return dict(after) if crossed else None
+
+    def _notify(self, low_stock):
+        """Send the low-stock alert. The save is already committed, so an
+        email problem is logged and never reaches the user as a failure."""
+        if not (low_stock and self.notifier):
+            return
+        try:
+            self.notifier.send_low_stock(low_stock)
+        except Exception:
+            log.exception("Low-stock alert failed")
+
+    # ------------------------------------------------------------------ users
+
+    def user_by_badge(self, badge_id):
+        badge_id = (badge_id or "").strip()
+        if not badge_id:
+            return None
+        return self.conn.execute(
+            "SELECT * FROM users WHERE badge_id = ? AND active = 1", (badge_id,)
+        ).fetchone()
+
+    def enroll_user(self, badge_id, name, email="", role="operator"):
+        badge_id, name = (badge_id or "").strip(), (name or "").strip()
+        if not badge_id or not name:
+            raise ValidationError("Name and badge are required.")
+        if role not in ("operator", "admin"):
+            raise ValidationError("Role must be operator or admin.")
+        try:
+            with self._write() as c:
+                cur = c.execute(
+                    "INSERT INTO users (badge_id, name, email, role) VALUES (?, ?, ?, ?)",
+                    (badge_id, name, (email or "").strip(), role),
+                )
+        except sqlite3.IntegrityError:
+            raise ValidationError("That badge is already enrolled.") from None
+        log.info("Enrolled user %s (%s)", name, role)
+        return cur.lastrowid
+
+    def _user(self, user_id):
+        row = self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+        if row is None:
+            raise ValidationError("That user does not exist.")
+        return row
+
+    def _other_active_admins(self, user_id):
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role = 'admin' AND active = 1 AND id != ?",
+            (user_id,),
+        ).fetchone()[0]
+
+    def set_user_active(self, user_id, active):
+        with self._write() as c:
+            user = self._user(user_id)
+            if not active and user["role"] == "admin" and not self._other_active_admins(user_id):
+                raise ValidationError("Keep at least one active admin.")
+            c.execute("UPDATE users SET active = ? WHERE id = ?", (1 if active else 0, user_id))
+        log.info("User %s set active=%s", user_id, bool(active))
+
+    def update_user(self, user_id, name=None, email=None, role=None, badge_id=None):
+        """Edit a user. Only the fields passed are changed."""
+        fields = {}
+        if name is not None:
+            if not name.strip():
+                raise ValidationError("Name is required.")
+            fields["name"] = name.strip()
+        if email is not None:
+            fields["email"] = email.strip()
+        if role is not None:
+            if role not in ("operator", "admin"):
+                raise ValidationError("Role must be operator or admin.")
+            fields["role"] = role
+        if badge_id is not None:
+            if not badge_id.strip():
+                raise ValidationError("Badge is required.")
+            fields["badge_id"] = badge_id.strip()
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        try:
+            with self._write() as c:
+                user = self._user(user_id)
+                demoting = fields.get("role") == "operator" and user["role"] == "admin"
+                if demoting and user["active"] and not self._other_active_admins(user_id):
+                    raise ValidationError("Keep at least one active admin.")
+                c.execute(f"UPDATE users SET {sets} WHERE id = ?", (*fields.values(), user_id))
+        except sqlite3.IntegrityError:
+            raise ValidationError("That badge is already enrolled.") from None
+        log.info("Updated user %s (%s)", user_id, ", ".join(sorted(fields)))
+
+    def list_users(self):
+        return self.conn.execute("SELECT * FROM users ORDER BY active DESC, name").fetchall()
+
+    # ------------------------------------------------------------------ items
+
+    def catalog(self):
+        if self._catalog is None:
+            rows = self.conn.execute("SELECT * FROM items WHERE active = 1").fetchall()
+            self._catalog = Catalog(rows)
+        return self._catalog
+
+    def search(self, query, limit=50):
+        return self.catalog().search(query, limit=limit)
+
+    def _invalidate(self):
+        self._catalog = None
+
+    def create_item(self, name, kind, tray_number=None, category="", keywords="",
+                    current_qty=0, min_qty=0):
+        name = (name or "").strip()
+        if not name:
+            raise ValidationError("Item name is required.")
+        if kind not in ("returnable", "consumable"):
+            raise ValidationError("Kind must be returnable or consumable.")
+        if int(current_qty) < 0 or int(min_qty) < 0:
+            raise ValidationError("Quantities cannot be negative.")
+        with self._write() as c:
+            cur = c.execute(
+                "INSERT INTO items (name, kind, tray_number, category, keywords, current_qty, min_qty)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (name, kind, tray_number, (category or "").strip(), (keywords or "").strip(),
+                 int(current_qty), int(min_qty)),
+            )
+        self._invalidate()
+        log.info("Created item %s: %s", cur.lastrowid, name)
+        return cur.lastrowid
+
+    def update_item(self, item_id, **fields):
+        """Edit catalog fields. Counts change only through count_item(), so
+        every count change leaves a record."""
+        allowed = {"name", "kind", "tray_number", "category", "keywords", "min_qty", "active"}
+        bad = set(fields) - allowed
+        if bad:
+            raise ValidationError(f"Cannot edit {', '.join(sorted(bad))} here.")
+        if "name" in fields:
+            fields["name"] = (fields["name"] or "").strip()
+            if not fields["name"]:
+                raise ValidationError("Item name is required.")
+        if "kind" in fields and fields["kind"] not in ("returnable", "consumable"):
+            raise ValidationError("Kind must be returnable or consumable.")
+        if "min_qty" in fields:
+            fields["min_qty"] = int(fields["min_qty"])
+            if fields["min_qty"] < 0:
+                raise ValidationError("Quantities cannot be negative.")
+        for key in ("category", "keywords"):
+            if key in fields:
+                fields[key] = (fields[key] or "").strip()
+        if not fields:
+            return
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        with self._write() as c:
+            self._item(item_id)
+            c.execute(f"UPDATE items SET {sets} WHERE id = ?", (*fields.values(), item_id))
+        self._invalidate()
+        log.info("Updated item %s (%s)", item_id, ", ".join(sorted(fields)))
+
+    def count_item(self, item_id, counted, admin_id):
+        """Record a physical count and set the count to match."""
+        counted = int(counted)
+        if counted < 0:
+            raise ValidationError("A count cannot be negative.")
+        with self._write() as c:
+            item = self._item(item_id)
+            c.execute(
+                "INSERT INTO transactions (batch_id, user_id, item_id, action, qty, note)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, admin_id, item_id, COUNT, counted,
+                 f"expected {item['current_qty']}"),
+            )
+            low = self._apply(item_id, counted - item["current_qty"])
+        self._invalidate()
+        log.info("User %s counted item %s: %d (expected %d)",
+                 admin_id, item_id, counted, item["current_qty"])
+        self._notify([low] if low else [])
+
+    def list_items(self, include_inactive=False):
+        sql = "SELECT * FROM items" + ("" if include_inactive else " WHERE active = 1")
+        return self.conn.execute(sql + " ORDER BY name").fetchall()
+
+    def low_stock(self):
+        return self.conn.execute(
+            "SELECT * FROM items WHERE active = 1 AND kind = 'consumable'"
+            " AND min_qty > 0 AND current_qty < min_qty ORDER BY name"
+        ).fetchall()
+
+    # ------------------------------------------------------- check out and in
+
+    def check_out(self, user_id, lines):
+        return self._move(user_id, lines, CHECK_OUT)
+
+    def check_in(self, user_id, lines):
+        return self._move(user_id, lines, CHECK_IN)
+
+    def _move(self, user_id, lines, action):
+        lines = [line for line in lines if line.qty]
+        if not lines:
+            raise ValidationError("Add at least one item.")
+        for line in lines:
+            if line.qty < 0:
+                raise ValidationError("Quantities must be positive.")
+            if line.item_id is None and not (line.free_text or "").strip():
+                raise ValidationError("Each line needs an item or a description.")
+        receipt = Receipt(batch_id=uuid.uuid4().hex)
+        sign = -1 if action == CHECK_OUT else 1
+        with self._write() as c:
+            for line in lines:
+                if line.item_id is not None:
+                    self._item(line.item_id)
+                free = (line.free_text or "").strip() or None
+                cur = c.execute(
+                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, action, qty, needs_review)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (receipt.batch_id, user_id, line.item_id, free, action, line.qty,
+                     1 if line.item_id is None else 0),
+                )
+                receipt.transaction_ids.append(cur.lastrowid)
+                if line.item_id is not None:
+                    low = self._apply(line.item_id, sign * line.qty)
+                    if low:
+                        receipt.low_stock.append(low)
+        self._invalidate()
+        log.info("User %s %s %d line(s), batch %s", user_id, action, len(lines), receipt.batch_id)
+        self._notify(receipt.low_stock)
+        return receipt
+
+    def undo(self, batch_id, user_id):
+        """Reverse a batch by writing opposite transactions. Nothing is deleted."""
+        with self._write() as c:
+            rows = c.execute(
+                "SELECT * FROM transactions t WHERE batch_id = ? AND action IN (?, ?)"
+                " AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)",
+                (batch_id, CHECK_OUT, CHECK_IN),
+            ).fetchall()
+            if not rows:
+                raise ValidationError("Nothing to undo.")
+            if any(r["user_id"] != user_id for r in rows):
+                raise ValidationError("You can only undo your own actions.")
+            undo_batch = uuid.uuid4().hex
+            for r in rows:
+                c.execute(
+                    "INSERT INTO transactions (batch_id, user_id, item_id, free_text, action, qty, reverses_id, note)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'undo')",
+                    (undo_batch, user_id, r["item_id"], r["free_text"], OPPOSITE[r["action"]],
+                     r["qty"], r["id"]),
+                )
+                if r["item_id"] is not None:
+                    sign = 1 if r["action"] == CHECK_OUT else -1
+                    self._apply(r["item_id"], sign * r["qty"])
+        self._invalidate()
+        log.info("User %s undid batch %s", user_id, batch_id)
+
+    def items_out(self, user_id):
+        """Returnable catalog items this user has out right now."""
+        return self.conn.execute(
+            """
+            SELECT i.*, SUM(CASE t.action WHEN 'check_out' THEN t.qty
+                                          WHEN 'check_in'  THEN -t.qty END) AS out_qty
+            FROM transactions t JOIN items i ON i.id = t.item_id
+            WHERE t.user_id = ? AND i.kind = 'returnable' AND t.action IN ('check_out', 'check_in')
+            GROUP BY i.id HAVING out_qty > 0 ORDER BY i.name
+            """,
+            (user_id,),
+        ).fetchall()
+
+    def all_items_out(self):
+        """Every returnable out right now, with who has it."""
+        return self.conn.execute(
+            """
+            SELECT u.name AS user_name, i.name AS item_name, i.tray_number,
+                   SUM(CASE t.action WHEN 'check_out' THEN t.qty
+                                     WHEN 'check_in'  THEN -t.qty END) AS out_qty,
+                   MAX(t.created_at) AS last_activity
+            FROM transactions t
+            JOIN items i ON i.id = t.item_id
+            JOIN users u ON u.id = t.user_id
+            WHERE i.kind = 'returnable' AND t.action IN ('check_out', 'check_in')
+            GROUP BY u.id, i.id HAVING out_qty > 0 ORDER BY u.name, i.name
+            """
+        ).fetchall()
+
+    def who_has(self, item_id):
+        """Users holding a returnable item, with how many each."""
+        return self.conn.execute(
+            """
+            SELECT u.name, SUM(CASE t.action WHEN 'check_out' THEN t.qty
+                                             WHEN 'check_in'  THEN -t.qty END) AS out_qty
+            FROM transactions t JOIN users u ON u.id = t.user_id
+            WHERE t.item_id = ? AND t.action IN ('check_out', 'check_in')
+            GROUP BY u.id HAVING out_qty > 0 ORDER BY u.name
+            """,
+            (item_id,),
+        ).fetchall()
+
+    # ----------------------------------------------------------- review queue
+
+    def review_queue(self):
+        return self.conn.execute(
+            """
+            SELECT t.*, u.name AS user_name FROM transactions t
+            JOIN users u ON u.id = t.user_id
+            WHERE t.needs_review = 1
+              AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+            ORDER BY t.created_at, t.id
+            """
+        ).fetchall()
+
+    def _review_row(self, transaction_id):
+        """The queued free-text row, or ValidationError if it is not queued
+        (already linked, dismissed, or undone)."""
+        t = self.conn.execute(
+            "SELECT * FROM transactions t WHERE id = ? AND needs_review = 1"
+            " AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)",
+            (transaction_id,),
+        ).fetchone()
+        if t is None:
+            raise ValidationError("That entry is not in the review queue.")
+        return t
+
+    def resolve_review(self, transaction_id, item_id, add_keywords=True):
+        """Link a free-text line to a catalog item.
+
+        The line's quantity now applies to the item's count, and the
+        free-text words become keywords so the next search finds the item.
+        """
+        with self._write() as c:
+            t = self._review_row(transaction_id)
+            item = self._item(item_id)
+            c.execute(
+                "UPDATE transactions SET item_id = ?, needs_review = 0 WHERE id = ?",
+                (item_id, transaction_id),
+            )
+            sign = -1 if t["action"] == CHECK_OUT else 1
+            low = self._apply(item_id, sign * t["qty"])
+            if add_keywords and t["free_text"]:
+                known = set(words(f"{item['name']} {item['keywords']}"))
+                new = [w for w in words(t["free_text"]) if w not in known]
+                if new:
+                    keywords = " ".join(filter(None, [item["keywords"], *dict.fromkeys(new)]))
+                    c.execute("UPDATE items SET keywords = ? WHERE id = ?", (keywords, item_id))
+        self._invalidate()
+        log.info("Review: linked transaction %s to item %s", transaction_id, item_id)
+        self._notify([low] if low else [])
+
+    def dismiss_review(self, transaction_id):
+        """Clear a free-text line that matches no catalog item, such as a
+        personal item typed by mistake. The row stays in the log."""
+        with self._write() as c:
+            self._review_row(transaction_id)
+            c.execute("UPDATE transactions SET needs_review = 0 WHERE id = ?", (transaction_id,))
+        log.info("Review: dismissed transaction %s", transaction_id)
+
+    # ---------------------------------------------------------------- reports
+
+    def history(self, limit=200):
+        """Most recent transactions first, with names filled in."""
+        return self.conn.execute(
+            """
+            SELECT t.*, u.name AS user_name, COALESCE(i.name, t.free_text) AS item_label
+            FROM transactions t
+            JOIN users u ON u.id = t.user_id
+            LEFT JOIN items i ON i.id = t.item_id
+            ORDER BY t.id DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    def export_csv(self, dest_dir):
+        """Write items and transactions CSV files for Excel. Returns the paths."""
+        dest_dir = Path(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+        paths = {
+            "items": dest_dir / f"items-{stamp}.csv",
+            "transactions": dest_dir / f"transactions-{stamp}.csv",
+        }
+        with open(paths["items"], "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "name", "kind", "tray", "category", "keywords",
+                        "current_qty", "min_qty", "active"])
+            for i in self.list_items(include_inactive=True):
+                w.writerow([i["id"], i["name"], i["kind"], i["tray_number"], i["category"],
+                            i["keywords"], i["current_qty"], i["min_qty"], i["active"]])
+        rows = self.conn.execute(
+            """
+            SELECT t.*, u.name AS user_name, i.name AS item_name FROM transactions t
+            JOIN users u ON u.id = t.user_id LEFT JOIN items i ON i.id = t.item_id
+            ORDER BY t.id
+            """
+        ).fetchall()
+        with open(paths["transactions"], "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["id", "created_at", "batch_id", "user", "item", "free_text", "action",
+                        "qty", "needs_review", "reverses_id", "note"])
+            for t in rows:
+                w.writerow([t["id"], t["created_at"], t["batch_id"], t["user_name"],
+                            t["item_name"] or "", t["free_text"] or "", t["action"], t["qty"],
+                            t["needs_review"], t["reverses_id"] or "", t["note"]])
+        log.info("Exported CSV to %s", dest_dir)
+        return paths
+
+    # ------------------------------------------------------------- operations
+
+    def backup(self, dest_dir, keep=14):
+        """Copy the live database safely, then delete the oldest copies."""
+        dest_dir = Path(dest_dir)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target = dest_dir / f"station-{datetime.now():%Y%m%d-%H%M%S}.db"
+        out = sqlite3.connect(str(target))
+        try:
+            self.conn.backup(out)
+        finally:
+            out.close()
+        copies = sorted(dest_dir.glob("station-*.db"))
+        for old in copies[:-keep] if keep > 0 else []:
+            old.unlink()
+        log.info("Backup written to %s", target)
+        return target
+
+
+def self_check(settings, conn, notifier):
+    """Return a list of (name, ok, detail) for the --check command."""
+    results = []
+    try:
+        ok = conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        n = conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+        results.append(("database", ok, f"{settings.db_path} ({n} items)"))
+    except sqlite3.Error as e:
+        results.append(("database", False, str(e)))
+    try:
+        settings.backup_dir.mkdir(parents=True, exist_ok=True)
+        probe = settings.backup_dir / ".write-test"
+        probe.write_text("ok")
+        probe.unlink()
+        free_gb = shutil.disk_usage(settings.backup_dir).free / 1e9
+        results.append(("backup folder", True, f"{settings.backup_dir} ({free_gb:.1f} GB free)"))
+    except OSError as e:
+        results.append(("backup folder", False, f"{settings.backup_dir} not writable ({e})"))
+    ok, detail = notifier.check()
+    results.append(("email", ok, detail))
+    return results

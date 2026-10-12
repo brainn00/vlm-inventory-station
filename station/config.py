@@ -1,0 +1,67 @@
+"""Settings, read from config.ini.
+
+Nothing site-specific lives in the code. Copy config.example.ini to
+config.ini and edit it. config.ini is ignored by Git, so real addresses and
+paths never get committed.
+"""
+
+import configparser
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import List
+
+APP_DIR = Path(__file__).resolve().parent.parent
+
+
+@dataclass
+class Settings:
+    db_path: Path = APP_DIR / "data" / "station.db"
+    log_dir: Path = APP_DIR / "logs"
+    backup_dir: Path = APP_DIR / "backups"
+    backup_keep: int = 14
+    smtp_host: str = ""
+    smtp_port: int = 25
+    from_addr: str = ""
+    to_addrs: List[str] = field(default_factory=list)
+    idle_timeout_seconds: int = 60
+    undo_seconds: int = 10
+    fullscreen: bool = False
+    font_size: int = 14
+
+    @property
+    def email_enabled(self):
+        return bool(self.smtp_host and self.from_addr and self.to_addrs)
+
+
+def _path(value):
+    p = Path(value).expanduser()
+    return p if p.is_absolute() else APP_DIR / p
+
+
+def load(path=None):
+    """Load settings. A missing file gives the defaults."""
+    s = Settings()
+    path = Path(path) if path else APP_DIR / "config.ini"
+    if not path.exists():
+        return s
+    cp = configparser.ConfigParser()
+    cp.read(path, encoding="utf-8")
+    if cp.has_section("paths"):
+        sec = cp["paths"]
+        s.db_path = _path(sec.get("database", str(s.db_path)))
+        s.log_dir = _path(sec.get("logs", str(s.log_dir)))
+        s.backup_dir = _path(sec.get("backups", str(s.backup_dir)))
+        s.backup_keep = sec.getint("backup_keep", s.backup_keep)
+    if cp.has_section("email"):
+        sec = cp["email"]
+        s.smtp_host = sec.get("smtp_host", "").strip()
+        s.smtp_port = sec.getint("smtp_port", s.smtp_port)
+        s.from_addr = sec.get("from_addr", "").strip()
+        s.to_addrs = [a.strip() for a in sec.get("to_addrs", "").split(";") if a.strip()]
+    if cp.has_section("station"):
+        sec = cp["station"]
+        s.idle_timeout_seconds = sec.getint("idle_timeout_seconds", s.idle_timeout_seconds)
+        s.undo_seconds = sec.getint("undo_seconds", s.undo_seconds)
+        s.fullscreen = sec.getboolean("fullscreen", s.fullscreen)
+        s.font_size = sec.getint("font_size", s.font_size)
+    return s
