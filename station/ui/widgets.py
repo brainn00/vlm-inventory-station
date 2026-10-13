@@ -106,12 +106,17 @@ class SearchBox(ttk.Frame):
         self.entry.focus_set()
 
 
-def form_dialog(app, title, fields, on_submit, submit_label="Save", text=""):
+def form_dialog(app, title, fields, on_submit, submit_label="Save", text="",
+                after_build=None):
     """Show a form. fields: list of dicts with key, label, and optional
     kind ("text", "int", "choice", "secret"), options, value.
 
     on_submit(values) runs the save. Return an error string to keep the form
     open, or None to close it.
+
+    after_build(dialog, body, holders) runs once the fields exist. holders maps
+    each field key to (StringVar, kind, label). Callers use it to add extras
+    below the fields, such as suggestions.
     """
     holders = {}
 
@@ -135,6 +140,8 @@ def form_dialog(app, title, fields, on_submit, submit_label="Save", text=""):
             if dialog.first_input is None and kind != "choice":
                 dialog.first_input = w
         body.columnconfigure(1, weight=1)
+        if after_build:
+            after_build(dialog, body, holders)
 
     def submit():
         values = {}

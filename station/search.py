@@ -140,23 +140,30 @@ class Catalog:
         found = [item for _, item in results]
         return found[:limit] if limit else found
 
-    def search_any(self, query, limit=None):
+    def search_any(self, query, limit=None, min_hits=1):
         """Items matching any typed word, most words matched first.
 
         Used by the review queue. "orange high temp tape" finds nothing with
         search() because no item has every word, but "tape" alone finds
         Kapton tape, which is the likely match.
+
+        min_hits is how many distinct typed words an item must match when no
+        item matches them all. The default of 1 keeps any partial match.
         """
         terms = parse_query(query)[0]
         exact = self.search(query, limit=limit)
         if exact or not terms:
             return exact
+        text_of = {id(item): text for item, text, _ in self.entries}
         scored = {}
         for term in dict.fromkeys(terms):
-            for rank, item in enumerate(self.search(term)):
+            for item in self.search(term):
                 key = id(item)
-                hits, _, _ = scored.get(key, (0, 0, item))
-                scored[key] = (hits + 1, rank, item)
-        ordered = sorted(scored.values(), key=lambda s: (-s[0], str(s[2].get("name", "")).lower()))
+                hits, exact, _ = scored.get(key, (0, 0, item))
+                # An exact word beats a typo match: "wire" is one letter from
+                # "wipe", but "solder wire" should suggest solder first.
+                scored[key] = (hits + 1, exact + (term in text_of[key]), item)
+        kept = [s for s in scored.values() if s[0] >= min_hits]
+        ordered = sorted(kept, key=lambda s: (-s[0], -s[1], str(s[2].get("name", "")).lower()))
         found = [s[2] for s in ordered]
         return found[:limit] if limit else found

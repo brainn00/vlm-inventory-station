@@ -25,6 +25,8 @@ class Settings:
     from_addr: str = ""
     to_addrs: List[str] = field(default_factory=list)
     idle_timeout_seconds: int = 60
+    idle_warning_seconds: int = 15
+    idle_timeout_cart_seconds: int = 120
     undo_seconds: int = 10
     fullscreen: bool = False
     font_size: int = 14
@@ -63,6 +65,8 @@ def load(path=None):
     if cp.has_section("station"):
         sec = cp["station"]
         s.idle_timeout_seconds = sec.getint("idle_timeout_seconds", s.idle_timeout_seconds)
+        s.idle_warning_seconds = sec.getint("idle_warning_seconds", s.idle_warning_seconds)
+        s.idle_timeout_cart_seconds = sec.getint("idle_timeout_cart_seconds", s.idle_timeout_cart_seconds)
         s.undo_seconds = sec.getint("undo_seconds", s.undo_seconds)
         s.fullscreen = sec.getboolean("fullscreen", s.fullscreen)
         s.font_size = sec.getint("font_size", s.font_size)
@@ -70,5 +74,11 @@ def load(path=None):
     # or idle time would log people out before they could act.
     s.undo_seconds = max(3, s.undo_seconds)
     s.idle_timeout_seconds = max(15, s.idle_timeout_seconds)
+    # A cart never times out sooner than an empty screen. The warning has to fit
+    # inside the timeout; 0 turns it off.
+    s.idle_timeout_cart_seconds = max(s.idle_timeout_seconds, s.idle_timeout_cart_seconds)
+    s.idle_warning_seconds = max(0, s.idle_warning_seconds)
+    if s.idle_warning_seconds >= s.idle_timeout_seconds:
+        s.idle_warning_seconds = s.idle_timeout_seconds // 2
     s.backup_keep = max(1, s.backup_keep)
     return s
